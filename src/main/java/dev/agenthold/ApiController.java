@@ -1,5 +1,6 @@
 package dev.agenthold;
 
+import java.util.List;
 import java.util.UUID;
 
 import jakarta.validation.Valid;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 class ApiController {
@@ -24,15 +26,13 @@ class ApiController {
 			@NotNull @Pattern(regexp = "[A-Z]{3}") String currency, @Positive long amount) {
 	}
 
-	record NewHold(@NotNull UUID budgetId, @NotBlank @Size(max = 200) String agentId,
-			@NotBlank @Size(max = 200) String action, @NotBlank @Size(max = 200) String target,
-			@Positive long amount) {
-	}
-
 	private final HoldService holds;
 
-	ApiController(HoldService holds) {
+	private final Reconciler reconciler;
+
+	ApiController(HoldService holds, Reconciler reconciler) {
 		this.holds = holds;
+		this.reconciler = reconciler;
 	}
 
 	@PostMapping("/budgets")
@@ -49,9 +49,8 @@ class ApiController {
 	@PostMapping("/holds")
 	@ResponseStatus(HttpStatus.CREATED)
 	Hold authorize(@RequestHeader("Idempotency-Key") @NotBlank @Size(max = 200) String idempotencyKey,
-			@Valid @RequestBody NewHold request) {
-		return holds.authorize(request.budgetId(), idempotencyKey, request.agentId(), request.action(),
-				request.target(), request.amount());
+			@Valid @RequestBody HoldRequest request) {
+		return holds.authorize(idempotencyKey, request);
 	}
 
 	@GetMapping("/holds/{id}")
@@ -60,6 +59,7 @@ class ApiController {
 	}
 
 	@PostMapping("/holds/{id}/capture")
+	@ResponseStatus(HttpStatus.ACCEPTED)
 	Hold capture(@PathVariable UUID id) {
 		return holds.capture(id);
 	}
@@ -67,6 +67,28 @@ class ApiController {
 	@PostMapping("/holds/{id}/void")
 	Hold voidHold(@PathVariable UUID id) {
 		return holds.voidHold(id);
+	}
+
+	@PostMapping("/holds/{id}/undo")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	Hold undo(@PathVariable UUID id) {
+		return holds.undo(id);
+	}
+
+	/** One transaction per hold: if this stops halfway, calling it again finishes the job. */
+	@PostMapping("/tasks/{taskId}/undo")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	List<Hold> undoTask(@PathVariable String taskId) {
+		List<UUID> ids = holds.taskHolds(taskId);
+		if (ids.isEmpty()) {
+			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Task not found");
+		}
+		return ids.stream().map(holds::undo).toList();
+	}
+
+	@GetMapping("/mismatches")
+	List<Reconciler.Mismatch> mismatches() {
+		return reconciler.mismatches();
 	}
 
 }

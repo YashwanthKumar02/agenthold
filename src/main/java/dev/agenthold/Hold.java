@@ -3,11 +3,29 @@ package dev.agenthold;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
-public record Hold(UUID id, UUID budgetId, String agentId, String action, String target, long amount,
-		Status status, OffsetDateTime expiresAt) {
+public record Hold(UUID id, UUID budgetId, String taskId, String agentId, String action, String target,
+		long amount, Status status, boolean undoRequested, OffsetDateTime expiresAt) {
 
+	/** Each status says which account the hold's money sits in while the hold is in it. */
 	public enum Status {
-		AUTHORIZED, CAPTURED, VOIDED, EXPIRED
+
+		AUTHORIZED("HELD"), VOIDED("AVAILABLE"), EXPIRED("AVAILABLE"),
+
+		/** PENDING: the provider has not been called. UNKNOWN: it may have been, and we have no answer yet. */
+		CAPTURE_PENDING("HELD"), CAPTURE_UNKNOWN("HELD"), CAPTURED("SPENT"), FAILED("AVAILABLE"),
+
+		REVERSAL_PENDING("SPENT"), REVERSAL_UNKNOWN("SPENT"), REVERSED("AVAILABLE"), REVERSAL_FAILED("SPENT");
+
+		final String account;
+
+		Status(String account) {
+			this.account = account;
+		}
+
+	}
+
+	HoldRequest request() {
+		return new HoldRequest(budgetId, taskId, agentId, action, target, amount);
 	}
 
 }

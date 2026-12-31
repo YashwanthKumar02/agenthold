@@ -18,7 +18,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.server.ResponseStatusException;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = "provider.url=http://localhost:1")
 class HoldServiceTests {
 
 	@Autowired
@@ -61,11 +61,12 @@ class HoldServiceTests {
 
 		inParallel(50, i -> i % 2 == 0 ? holds.capture(id) : holds.voidHold(id));
 
-		if (holds.hold(id).status() == Status.CAPTURED) {
-			assertBalances(budget, 600, 0, 400);
+		// The provider is unreachable here, so a winning capture keeps the money held.
+		if (holds.hold(id).status() == Status.VOIDED) {
+			assertBalances(budget, 1_000, 0, 0);
 		}
 		else {
-			assertBalances(budget, 1_000, 0, 0);
+			assertBalances(budget, 600, 400, 0);
 		}
 	}
 
@@ -93,7 +94,8 @@ class HoldServiceTests {
 	}
 
 	private Hold authorize(Budget budget, String key, long amount) {
-		return holds.authorize(budget.id(), key, "support-agent", "refund", "order-91", amount);
+		return holds.authorize(key,
+				new HoldRequest(budget.id(), null, "support-agent", "refund", "order-91", amount));
 	}
 
 	/** Checks the stored balances and that replaying the ledger gives the same numbers. */

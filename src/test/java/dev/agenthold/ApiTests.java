@@ -14,7 +14,7 @@ import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = "provider.url=http://localhost:1")
 @AutoConfigureMockMvc
 class ApiTests {
 
@@ -34,11 +34,11 @@ class ApiTests {
 			.isEqualTo("AUTHORIZED");
 
 		// Same key returns the same hold, which gives us its id.
-		UUID id = holds.authorize(budgetId, "k", "bot", "refund", "order-91", 400).id();
-		assertThat(mvc.post().uri("/holds/{id}/capture", id)).hasStatusOk();
-		assertThat(mvc.post().uri("/holds/{id}/capture", id)).hasStatusOk();
+		UUID id = holds.authorize("k", new HoldRequest(budgetId, null, "bot", "refund", "order-91", 400)).id();
+		assertThat(mvc.post().uri("/holds/{id}/capture", id)).hasStatus(202);
+		assertThat(mvc.post().uri("/holds/{id}/capture", id)).hasStatus(202);
 		assertThat(mvc.post().uri("/holds/{id}/void", id)).hasStatus(409);
-		assertThat(mvc.get().uri("/budgets/{id}", budgetId)).bodyJson().extractingPath("$.spent").isEqualTo(400);
+		assertThat(mvc.get().uri("/budgets/{id}", budgetId)).bodyJson().extractingPath("$.held").isEqualTo(400);
 	}
 
 	@Test
@@ -50,6 +50,7 @@ class ApiTests {
 		assertThat(authorize("k", budgetId, 1_001)).hasStatus(409);
 		assertThat(authorize("k", UUID.randomUUID(), 5)).hasStatus(404);
 		assertThat(mvc.post().uri("/holds/{id}/capture", UUID.randomUUID())).hasStatus(404);
+		assertThat(mvc.post().uri("/tasks/{id}/undo", "no-such-task")).hasStatus(404);
 	}
 
 	private MvcTestResult authorize(String key, UUID budgetId, long amount) {
