@@ -2,5 +2,7 @@ package dev.agenthold;
 
 import java.util.UUID;
 
-public record Budget(UUID id, String name, String currency, long available, long held, long spent) {
+/** Holds above approvalAbove wait for a person. */
+public record Budget(UUID id, String name, String currency, long approvalAbove, long available, long held,
+		long spent) {
 }

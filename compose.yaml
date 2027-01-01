@@ -1,3 +1,4 @@
+# Development only: the passwords here are public.
 services:
   postgres:
     image: 'postgres:18-alpine'
@@ -11,3 +12,25 @@ services:
     image: 'apache/kafka:4.1.1'
     ports:
       - '127.0.0.1:9092:9092'
+  keycloak:
+    image: 'quay.io/keycloak/keycloak:26.8.4'
+    command: start-dev --import-realm
+    environment:
+      - 'KC_BOOTSTRAP_ADMIN_USERNAME=admin'
+      - 'KC_BOOTSTRAP_ADMIN_PASSWORD=dev-only'
+      - 'KC_HEALTH_ENABLED=true'
+    volumes:
+      - './keycloak:/opt/keycloak/data/import:ro'
+    ports:
+      - '127.0.0.1:8180:8080'
+    healthcheck:
+      # The image has no curl.
+      test: ['CMD-SHELL', '{ printf "GET /health/ready HTTP/1.0\r\n\r\n" >&0; grep -q "200 OK"; } 0<>/dev/tcp/localhost/9000']
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  jaeger:
+    image: 'jaegertracing/jaeger:2.23.0'
+    ports:
+      - '127.0.0.1:4318:4318'
+      - '127.0.0.1:16686:16686'

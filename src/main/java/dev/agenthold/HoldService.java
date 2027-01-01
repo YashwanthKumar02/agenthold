@@ -6,67 +6,114 @@ import java.util.Optional;
 import java.util.UUID;
 
 import dev.agenthold.Hold.Status;
+import io.micrometer.tracing.Tracer;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Every method locks the hold row before the budget row, so concurrent calls cannot deadlock. */
+/**
+ * Every method locks the hold row before the budget row, so concurrent calls cannot deadlock. Methods that
+ * take a Caller are for requests and check access. The others are only for the background jobs.
+ */
 @Service
+@Validated
 public class HoldService {
 
 	private final JdbcClient jdbc;
 
-	HoldService(JdbcClient jdbc) {
+	private final Tracer tracer;
+
+	HoldService(JdbcClient jdbc, Tracer tracer) {
 		this.jdbc = jdbc;
+		this.tracer = tracer;
 	}
 
 	@Transactional
-	public Budget createBudget(String name, String currency, long amount) {
-		UUID id = jdbc.sql("insert into budget (name, currency, available) values (?, ?, ?) returning id")
-			.params(name, currency, amount)
+	public Budget createBudget(Caller caller, String name, String currency, long amount, long approvalAbove) {
+		UUID id = jdbc.sql("insert into budget (tenant_id, name, currency, available, approval_above) "
+				+ "values (?, ?, ?, ?, ?) returning id")
+			.params(caller.tenantId(), name, currency, amount, approvalAbove)
 			.query(UUID.class)
 			.single();
 		record(id, null, "FUNDING", "AVAILABLE", amount);
-		return budget(id);
+		return budget(caller, id);
 	}
 
-	public Budget budget(UUID id) {
-		return jdbc.sql("select * from budget where id = ?")
-			.param(id)
+	public List<Budget> budgets(Caller caller) {
+		return jdbc.sql("select * from budget where tenant_id = ? order by name limit 200")
+			.param(caller.tenantId())
+			.query(Budget.class)
+			.list();
+	}
+
+	public Budget budget(Caller caller, UUID id) {
+		return jdbc.sql("select * from budget where id = ? and tenant_id = ?")
+			.params(id, caller.tenantId())
 			.query(Budget.class)
 			.optional()
 			.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Budget not found"));
 	}
 
-	public Hold hold(UUID id) {
-		return find("select * from hold where id = ?", id);
+	public Hold hold(Caller caller, UUID id) {
+		return visible(caller, find("select * from hold where id = ?", id));
 	}
 
-	/** Newest first, because a task is undone in the opposite order to how it was done. */
-	public List<UUID> taskHolds(String taskId) {
-		return jdbc.sql("select id from hold where task_id = ? order by created_at desc")
-			.param(taskId)
-			.query(UUID.class)
+	/** Oldest first, so nothing waits forever at the bottom of the approval list. */
+	public List<Hold> holds(Caller caller, Status status) {
+		return jdbc.sql("""
+				select * from hold where tenant_id = :tenant and status = :status and (:all or agent_id = :name)
+				order by created_at limit 200""")
+			.param("tenant", caller.tenantId())
+			.param("status", status.name())
+			.param("all", caller.seesWholeTenant())
+			.param("name", caller.name())
+			.query(Hold.class)
 			.list();
 	}
 
+	/** Newest first, because a task is undone in the opposite order to how it was done. */
+	public List<UUID> taskHolds(Caller caller, String taskId) {
+		List<UUID> ids = jdbc.sql("""
+				select id from hold where tenant_id = :tenant and task_id = :task and (:all or agent_id = :name)
+				order by created_at desc""")
+			.param("tenant", caller.tenantId())
+			.param("task", taskId)
+			.param("all", caller.seesWholeTenant())
+			.param("name", caller.name())
+			.query(UUID.class)
+			.list();
+		if (ids.isEmpty()) {
+			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Task not found");
+		}
+		return ids;
+	}
+
 	@Transactional
-	public Hold authorize(String idempotencyKey, HoldRequest request) {
-		budget(request.budgetId());
+	public Hold authorize(Caller caller, @NotBlank @Size(max = 200) String idempotencyKey,
+			@Valid HoldRequest request) {
+		Budget budget = budget(caller, request.budgetId());
+		boolean needsApproval = request.amount() > budget.approvalAbove();
 		// A concurrent request with the same key waits here until the first one commits or rolls back.
 		var inserted = jdbc.sql("""
-				insert into hold (budget_id, idempotency_key, task_id, agent_id, action, target, amount)
-				values (?, ?, ?, ?, ?, ?, ?)
+				insert into hold (tenant_id, budget_id, idempotency_key, task_id, agent_id, action, target, amount,
+				                  status, expires_at)
+				values (?, ?, ?, ?, ?, ?, ?, ?, ?, now() + cast(? as interval))
 				on conflict (budget_id, idempotency_key) do nothing
 				returning *""")
-			.params(request.budgetId(), idempotencyKey, request.taskId(), request.agentId(), request.action(),
-					request.target(), request.amount())
+			.params(caller.tenantId(), request.budgetId(), idempotencyKey, request.taskId(), caller.name(),
+					request.action(), request.target(), request.amount(),
+					(needsApproval ? Status.AWAITING_APPROVAL : Status.AUTHORIZED).name(),
+					needsApproval ? "1 day" : "15 minutes")
 			.query(Hold.class)
 			.optional();
 		if (inserted.isEmpty()) {
-			return replay(idempotencyKey, request);
+			return replay(caller, idempotencyKey, request);
 		}
 
 		// Check and reserve in one statement: a separate read would let two agents spend the same money.
@@ -84,10 +131,20 @@ public class HoldService {
 		return inserted.get();
 	}
 
+	@Transactional
+	public Hold approve(Caller caller, UUID id) {
+		return decide(caller, id, Status.AUTHORIZED);
+	}
+
+	@Transactional
+	public Hold deny(Caller caller, UUID id) {
+		return decide(caller, id, Status.DENIED);
+	}
+
 	/** Queues the action. CaptureWorker calls the provider after this has committed. */
 	@Transactional
-	public Hold capture(UUID id) {
-		Hold hold = lock(id);
+	public Hold capture(Caller caller, UUID id) {
+		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
 			case AUTHORIZED -> move(notOverdue(hold), Status.CAPTURE_PENDING);
 			case CAPTURE_PENDING, CAPTURE_UNKNOWN, CAPTURED -> hold;
@@ -96,10 +153,10 @@ public class HoldService {
 	}
 
 	@Transactional
-	public Hold voidHold(UUID id) {
-		Hold hold = lock(id);
+	public Hold voidHold(Caller caller, UUID id) {
+		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
-			case AUTHORIZED -> move(notOverdue(hold), Status.VOIDED);
+			case AUTHORIZED, AWAITING_APPROVAL -> move(notOverdue(hold), Status.VOIDED);
 			case VOIDED -> hold;
 			default -> throw alreadyIn(hold.status());
 		};
@@ -107,15 +164,15 @@ public class HoldService {
 
 	/** Undoes a hold from any state. Calling it again is safe, and retries a reversal that failed. */
 	@Transactional
-	public Hold undo(UUID id) {
-		Hold hold = lock(id);
+	public Hold undo(Caller caller, UUID id) {
+		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
-			case AUTHORIZED, CAPTURE_PENDING -> move(hold, Status.VOIDED);
+			case AWAITING_APPROVAL, AUTHORIZED, CAPTURE_PENDING -> move(hold, Status.VOIDED);
 			case CAPTURED, REVERSAL_FAILED -> move(hold, Status.REVERSAL_PENDING);
 			case CAPTURE_UNKNOWN -> {
 				// We cannot reverse what may not have happened, so finish() does it once we know.
 				jdbc.sql("update hold set undo_requested = true where id = ?").param(id).update();
-				yield hold(id);
+				yield lock(id);
 			}
 			default -> hold;
 		};
@@ -124,7 +181,8 @@ public class HoldService {
 	@Transactional
 	public void expire(UUID id) {
 		Hold hold = lock(id);
-		if (hold.status() == Status.AUTHORIZED) {
+		// Check the time again: the hold may have been approved, and given more time, since it was listed.
+		if ((hold.status() == Status.AUTHORIZED || hold.status() == Status.AWAITING_APPROVAL) && overdue(hold)) {
 			move(hold, Status.EXPIRED);
 		}
 	}
@@ -159,10 +217,25 @@ public class HoldService {
 	}
 
 	List<UUID> overdueHolds() {
-		return jdbc.sql("select id from hold where status = 'AUTHORIZED' and expires_at <= now() "
+		return jdbc.sql("select id from hold where status in ('AWAITING_APPROVAL', 'AUTHORIZED') and expires_at <= now() "
 				+ "order by expires_at limit 500")
 			.query(UUID.class)
 			.list();
+	}
+
+	private Hold decide(Caller caller, UUID id, Status decision) {
+		Hold hold = visible(caller, lock(id));
+		if (hold.agentId().equals(caller.name())) {
+			throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You cannot decide on your own request");
+		}
+		if (hold.status() != Status.AWAITING_APPROVAL) {
+			throw alreadyIn(hold.status());
+		}
+		jdbc.sql("update hold set decided_by = ?, decided_at = now(), expires_at = now() + interval '15 minutes' "
+				+ "where id = ?")
+			.params(caller.name(), notOverdue(hold).id())
+			.update();
+		return move(hold, decision);
 	}
 
 	private Hold move(Hold hold, Status to) {
@@ -181,9 +254,26 @@ public class HoldService {
 			record(hold.budgetId(), hold.id(), from, to.account, hold.amount());
 		}
 		if (to == Status.CAPTURE_PENDING || to == Status.REVERSAL_PENDING) {
-			jdbc.sql("insert into outbox (hold_id) values (?)").param(hold.id()).update();
+			jdbc.sql("insert into outbox (hold_id, traceparent) values (?, ?)")
+				.params(hold.id(), traceparent())
+				.update();
 		}
 		return moved;
+	}
+
+	private String traceparent() {
+		var span = tracer.currentSpan();
+		return span == null ? null
+				: "00-%s-%s-%s".formatted(span.context().traceId(), span.context().spanId(),
+						Boolean.TRUE.equals(span.context().sampled()) ? "01" : "00");
+	}
+
+	/** Not found rather than forbidden, so nobody can test which ids exist. */
+	private static Hold visible(Caller caller, Hold hold) {
+		if (!caller.canSee(hold)) {
+			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Hold not found");
+		}
+		return hold;
 	}
 
 	private Hold lock(UUID id) {
@@ -199,22 +289,26 @@ public class HoldService {
 	}
 
 	private static Hold notOverdue(Hold hold) {
-		if (hold.expiresAt().isBefore(OffsetDateTime.now())) {
+		if (overdue(hold)) {
 			throw alreadyIn(Status.EXPIRED);
 		}
 		return hold;
+	}
+
+	private static boolean overdue(Hold hold) {
+		return hold.expiresAt().isBefore(OffsetDateTime.now());
 	}
 
 	private static ResponseStatusException alreadyIn(Status status) {
 		return new ResponseStatusException(HttpStatus.CONFLICT, "Hold is already " + status);
 	}
 
-	private Hold replay(String idempotencyKey, HoldRequest request) {
+	private Hold replay(Caller caller, String idempotencyKey, HoldRequest request) {
 		Hold hold = jdbc.sql("select * from hold where budget_id = ? and idempotency_key = ?")
 			.params(request.budgetId(), idempotencyKey)
 			.query(Hold.class)
 			.single();
-		if (!hold.request().equals(request)) {
+		if (!hold.request().equals(request) || !hold.agentId().equals(caller.name())) {
 			throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
 					"Idempotency-Key was already used for a different request");
 		}

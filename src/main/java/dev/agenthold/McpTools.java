@@ -1,0 +1,63 @@
+package dev.agenthold;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
+import org.springframework.stereotype.Component;
+
+/** The same operations as the REST API, for agents. An agent cannot approve anything here. */
+@Component
+class McpTools {
+
+	private final HoldService holds;
+
+	McpTools(HoldService holds) {
+		this.holds = holds;
+	}
+
+	@McpTool(name = "list_budgets", description = "List the budgets you can spend from. Amounts are in minor units.")
+	List<Budget> listBudgets() {
+		return holds.budgets(Caller.current());
+	}
+
+	@McpTool(name = "request_hold", description = """
+			Ask permission to do something that costs money. This reserves the amount but does not do it yet. \
+			If the status is AWAITING_APPROVAL a person must decide first: check later with get_hold. \
+			If it is AUTHORIZED, call capture_hold to do it.""")
+	Hold requestHold(
+			@McpToolParam(description = "A unique key for this request. Reuse it only to retry the same request") String idempotencyKey,
+			@McpToolParam(description = "Id from list_budgets") UUID budgetId,
+			@McpToolParam(description = "Groups holds that should be undone together", required = false) String taskId,
+			@McpToolParam(description = "What to do, for example refund") String action,
+			@McpToolParam(description = "What to do it to, for example order-91") String target,
+			@McpToolParam(description = "Amount in minor units, such as paise or cents") long amount) {
+		return holds.authorize(Caller.current(), idempotencyKey,
+				new HoldRequest(budgetId, taskId, action, target, amount));
+	}
+
+	@McpTool(name = "get_hold", description = "Get the current status of a hold")
+	Hold getHold(@McpToolParam(description = "Hold id") UUID holdId) {
+		return holds.hold(Caller.current(), holdId);
+	}
+
+	@McpTool(name = "capture_hold", description = """
+			Carry out an AUTHORIZED hold. It runs in the background: use get_hold until the status is CAPTURED \
+			or FAILED. CAPTURE_UNKNOWN means the result is still being checked, so do not request it again.""")
+	Hold captureHold(@McpToolParam(description = "Hold id") UUID holdId) {
+		return holds.capture(Caller.current(), holdId);
+	}
+
+	@McpTool(name = "undo_hold", description = "Release a hold, or reverse it if it was already carried out")
+	Hold undoHold(@McpToolParam(description = "Hold id") UUID holdId) {
+		return holds.undo(Caller.current(), holdId);
+	}
+
+	@McpTool(name = "undo_task", description = "Undo every hold in a task, newest first. Safe to call again")
+	List<Hold> undoTask(@McpToolParam(description = "Task id") String taskId) {
+		Caller caller = Caller.current();
+		return holds.taskHolds(caller, taskId).stream().map(id -> holds.undo(caller, id)).toList();
+	}
+
+}

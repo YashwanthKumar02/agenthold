@@ -21,6 +21,8 @@ import org.springframework.web.server.ResponseStatusException;
 @SpringBootTest(properties = "provider.url=http://localhost:1")
 class HoldServiceTests {
 
+	static final Caller BOT = new Caller("acme", "bot", false);
+
 	@Autowired
 	HoldService holds;
 
@@ -32,7 +34,7 @@ class HoldServiceTests {
 
 	@Test
 	void parallelAuthorizationsNeverOverspend() throws Exception {
-		Budget budget = holds.createBudget("race", "INR", 10_000);
+		Budget budget = holds.createBudget(BOT, "race", "INR", 10_000, Long.MAX_VALUE);
 
 		List<Object> results = inParallel(1_000, i -> authorize(budget, "key-" + i, 100));
 
@@ -45,7 +47,7 @@ class HoldServiceTests {
 
 	@Test
 	void parallelRetriesWithOneKeyCreateOneHold() throws Exception {
-		Budget budget = holds.createBudget("retries", "INR", 10_000);
+		Budget budget = holds.createBudget(BOT, "retries", "INR", 10_000, Long.MAX_VALUE);
 
 		List<Object> results = inParallel(50, i -> authorize(budget, "same-key", 100));
 
@@ -56,13 +58,13 @@ class HoldServiceTests {
 
 	@Test
 	void captureAndVoidRacingSettleTheHoldOnce() throws Exception {
-		Budget budget = holds.createBudget("settle", "INR", 1_000);
+		Budget budget = holds.createBudget(BOT, "settle", "INR", 1_000, Long.MAX_VALUE);
 		UUID id = authorize(budget, "k", 400).id();
 
-		inParallel(50, i -> i % 2 == 0 ? holds.capture(id) : holds.voidHold(id));
+		inParallel(50, i -> i % 2 == 0 ? holds.capture(BOT, id) : holds.voidHold(BOT, id));
 
 		// The provider is unreachable here, so a winning capture keeps the money held.
-		if (holds.hold(id).status() == Status.VOIDED) {
+		if (holds.hold(BOT, id).status() == Status.VOIDED) {
 			assertBalances(budget, 1_000, 0, 0);
 		}
 		else {
@@ -72,7 +74,7 @@ class HoldServiceTests {
 
 	@Test
 	void reusingAKeyForADifferentRequestIsRejected() {
-		Budget budget = holds.createBudget("mismatch", "INR", 1_000);
+		Budget budget = holds.createBudget(BOT, "mismatch", "INR", 1_000, Long.MAX_VALUE);
 		authorize(budget, "k", 100);
 
 		assertThatThrownBy(() -> authorize(budget, "k", 200)).isInstanceOf(ResponseStatusException.class)
@@ -82,25 +84,25 @@ class HoldServiceTests {
 
 	@Test
 	void overdueHoldCannotBeCapturedAndItsMoneyComesBack() {
-		Budget budget = holds.createBudget("expiry", "INR", 1_000);
+		Budget budget = holds.createBudget(BOT, "expiry", "INR", 1_000, Long.MAX_VALUE);
 		UUID id = authorize(budget, "k", 400).id();
 		jdbc.sql("update hold set expires_at = now() - interval '1 second' where id = ?").param(id).update();
 
-		assertThatThrownBy(() -> holds.capture(id)).hasMessageContaining("EXPIRED");
+		assertThatThrownBy(() -> holds.capture(BOT, id)).hasMessageContaining("EXPIRED");
 
 		expiryJob.releaseOverdueHolds();
-		assertThat(holds.hold(id).status()).isEqualTo(Status.EXPIRED);
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.EXPIRED);
 		assertBalances(budget, 1_000, 0, 0);
 	}
 
 	private Hold authorize(Budget budget, String key, long amount) {
-		return holds.authorize(key,
-				new HoldRequest(budget.id(), null, "support-agent", "refund", "order-91", amount));
+		return holds.authorize(BOT, key,
+				new HoldRequest(budget.id(), null, "refund", "order-91", amount));
 	}
 
 	/** Checks the stored balances and that replaying the ledger gives the same numbers. */
 	private void assertBalances(Budget budget, long available, long held, long spent) {
-		Budget now = holds.budget(budget.id());
+		Budget now = holds.budget(BOT, budget.id());
 		assertThat(List.of(now.available(), now.held(), now.spent())).containsExactly(available, held, spent);
 		assertThat(List.of(ledger(budget, "AVAILABLE"), ledger(budget, "HELD"), ledger(budget, "SPENT")))
 			.containsExactly(available, held, spent);

@@ -25,6 +25,8 @@ import org.springframework.test.context.DynamicPropertySource;
 @SpringBootTest
 class CaptureFlowTests {
 
+	static final Caller BOT = new Caller("acme", "bot", false);
+
 	static final FakeProvider provider;
 
 	static {
@@ -48,9 +50,6 @@ class CaptureFlowTests {
 	Reconciler reconciler;
 
 	@Autowired
-	ApiController api;
-
-	@Autowired
 	KafkaTemplate<String, String> kafka;
 
 	@Autowired
@@ -61,7 +60,7 @@ class CaptureFlowTests {
 	@BeforeEach
 	void setUp() {
 		provider.fault = Fault.NONE;
-		budget = holds.createBudget("flow", "INR", 1_000);
+		budget = holds.createBudget(BOT, "flow", "INR", 1_000, Long.MAX_VALUE);
 	}
 
 	@Test
@@ -70,7 +69,7 @@ class CaptureFlowTests {
 		awaitStatus(id, Status.CAPTURED);
 		assertBalances(600, 0, 400);
 
-		holds.undo(id);
+		holds.undo(BOT, id);
 		awaitStatus(id, Status.REVERSED);
 		assertBalances(1_000, 0, 0);
 		assertThat(sentToProvider(id)).containsExactly("EXECUTE", "REVERSE");
@@ -96,7 +95,7 @@ class CaptureFlowTests {
 
 		makeOlder(id, "15 seconds");
 		reconciler.resolveUnknown();
-		assertThat(holds.hold(id).status()).isEqualTo(Status.CAPTURED);
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.CAPTURED);
 		assertBalances(600, 0, 400);
 		kafka.send(OutboxRelay.TOPIC, id.toString(), id.toString()).join();
 		await().during(Duration.ofSeconds(2)).until(() -> sentToProvider(id).equals(List.of("EXECUTE")));
@@ -110,12 +109,12 @@ class CaptureFlowTests {
 
 		makeOlder(id, "15 seconds");
 		reconciler.resolveUnknown();
-		assertThat(holds.hold(id).status()).isEqualTo(Status.CAPTURE_UNKNOWN);
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.CAPTURE_UNKNOWN);
 		assertBalances(600, 400, 0);
 
 		makeOlder(id, "3 minutes");
 		reconciler.resolveUnknown();
-		assertThat(holds.hold(id).status()).isEqualTo(Status.FAILED);
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.FAILED);
 		assertBalances(1_000, 0, 0);
 	}
 
@@ -130,11 +129,11 @@ class CaptureFlowTests {
 		provider.fault = Fault.NONE;
 		UUID open = authorize(task, 300);
 
-		api.undoTask(task);
+		holds.taskHolds(BOT, task).forEach(id -> holds.undo(BOT, id));
 
-		assertThat(holds.hold(open).status()).isEqualTo(Status.VOIDED);
+		assertThat(holds.hold(BOT, open).status()).isEqualTo(Status.VOIDED);
 		awaitStatus(done, Status.REVERSED);
-		assertThat(holds.hold(unclear).status()).isEqualTo(Status.CAPTURE_UNKNOWN);
+		assertThat(holds.hold(BOT, unclear).status()).isEqualTo(Status.CAPTURE_UNKNOWN);
 		makeOlder(unclear, "15 seconds");
 		reconciler.resolveUnknown();
 		awaitStatus(unclear, Status.REVERSED);
@@ -156,7 +155,7 @@ class CaptureFlowTests {
 		reconciler.audit();
 		reconciler.audit();
 
-		assertThat(reconciler.mismatches()).extracting(Reconciler.Mismatch::holdId)
+		assertThat(reconciler.mismatches(BOT)).extracting(Reconciler.Mismatch::holdId)
 			.doesNotContain(honest)
 			.containsOnlyOnce(duplicate, lie);
 	}
@@ -173,8 +172,8 @@ class CaptureFlowTests {
 
 	private UUID authorize(String task, long amount) {
 		return holds
-			.authorize(UUID.randomUUID().toString(),
-					new HoldRequest(budget.id(), task, "bot", "refund", "order 91 & co", amount))
+			.authorize(BOT, UUID.randomUUID().toString(),
+					new HoldRequest(budget.id(), task, "refund", "order 91 & co", amount))
 			.id();
 	}
 
@@ -184,12 +183,12 @@ class CaptureFlowTests {
 
 	private UUID capture(String task, long amount) {
 		UUID id = authorize(task, amount);
-		holds.capture(id);
+		holds.capture(BOT, id);
 		return id;
 	}
 
 	private void awaitStatus(UUID id, Status status) {
-		await().atMost(Duration.ofSeconds(20)).until(() -> holds.hold(id).status() == status);
+		await().atMost(Duration.ofSeconds(20)).until(() -> holds.hold(BOT, id).status() == status);
 	}
 
 	/** UNKNOWN is set before the call, so also wait past the 2 second timeout. */
@@ -197,7 +196,7 @@ class CaptureFlowTests {
 		awaitStatus(id, Status.CAPTURE_UNKNOWN);
 		await().during(Duration.ofSeconds(3))
 			.atMost(Duration.ofSeconds(5))
-			.until(() -> holds.hold(id).status() == Status.CAPTURE_UNKNOWN);
+			.until(() -> holds.hold(BOT, id).status() == Status.CAPTURE_UNKNOWN);
 	}
 
 	private void makeOlder(UUID id, String age) {
@@ -212,7 +211,7 @@ class CaptureFlowTests {
 	}
 
 	private void assertBalances(long available, long held, long spent) {
-		Budget now = holds.budget(budget.id());
+		Budget now = holds.budget(BOT, budget.id());
 		assertThat(List.of(now.available(), now.held(), now.spent())).containsExactly(available, held, spent);
 	}
 

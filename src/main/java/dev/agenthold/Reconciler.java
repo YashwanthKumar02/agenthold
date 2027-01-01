@@ -3,11 +3,13 @@ package dev.agenthold;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import dev.agenthold.Hold.Status;
 import dev.agenthold.ProviderClient.Kind;
 import dev.agenthold.ProviderClient.Transaction;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -32,7 +34,17 @@ class Reconciler {
 
 	private final ProviderClient provider;
 
-	Reconciler(JdbcClient jdbc, HoldService holds, ProviderClient provider) {
+	/** Numbers to alert on: each should stay near zero. */
+	private final AtomicLong unknownHolds;
+
+	private final AtomicLong waitingInOutbox;
+
+	private final AtomicLong mismatchCount;
+
+	Reconciler(JdbcClient jdbc, HoldService holds, ProviderClient provider, MeterRegistry metrics) {
+		this.unknownHolds = metrics.gauge("agenthold.holds.unknown", new AtomicLong());
+		this.waitingInOutbox = metrics.gauge("agenthold.outbox.waiting", new AtomicLong());
+		this.mismatchCount = metrics.gauge("agenthold.mismatches", new AtomicLong());
 		this.jdbc = jdbc;
 		this.holds = holds;
 		this.provider = provider;
@@ -88,8 +100,24 @@ class Reconciler {
 		}
 	}
 
-	List<Mismatch> mismatches() {
-		return jdbc.sql("select * from mismatch order by found_at desc limit 100").query(Mismatch.class).list();
+	@Scheduled(fixedDelay = 15_000)
+	void measure() {
+		unknownHolds.set(count("select count(*) from hold where status in ('CAPTURE_UNKNOWN', 'REVERSAL_UNKNOWN')"));
+		waitingInOutbox.set(count("select count(*) from outbox"));
+		mismatchCount.set(count("select count(*) from mismatch"));
+	}
+
+	private long count(String sql) {
+		return jdbc.sql(sql).query(Long.class).single();
+	}
+
+	List<Mismatch> mismatches(Caller caller) {
+		return jdbc.sql("""
+				select m.* from mismatch m join hold h on h.id = m.hold_id
+				where h.tenant_id = ? order by m.found_at desc limit 100""")
+			.param(caller.tenantId())
+			.query(Mismatch.class)
+			.list();
 	}
 
 	private void check(Hold hold, List<Transaction> found, Kind kind, boolean expected) {

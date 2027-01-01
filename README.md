@@ -6,23 +6,53 @@ A captured action can be **undone**, and every hold is checked against the provi
 
 ## Run
 
-Needs JDK 25 and Docker. Set `JAVA_HOME`, then:
+Needs JDK 25, Node and Docker. Set `JAVA_HOME`, then:
 
+    cd ui && npm ci && npm run build && cd ..            # the approval page
     java src/test/java/dev/agenthold/FakeProvider.java   # fake payment provider on port 9090
-    ./mvnw spring-boot:run                               # starts Postgres and Kafka through compose.yaml
+    ./mvnw spring-boot:run                               # starts Postgres, Kafka, Keycloak and Jaeger
     ./mvnw verify                                        # tests, on throwaway containers
+
+The first start takes a minute or two while Keycloak sets itself up. Then open:
+
+- http://localhost:8080 to create a budget and approve holds. Sign in as `asha` / `dev-only` (tenant acme) or
+  `gita` / `dev-only` (tenant globex).
+- http://localhost:16686 for traces, and http://localhost:8081/actuator/prometheus for metrics.
+
+Get an agent token (`globex-agent` / `dev-only-globex-secret` is an agent in the other tenant):
+
+    curl http://localhost:8180/realms/agenthold/protocol/openid-connect/token \
+      -d grant_type=client_credentials -d client_id=support-agent -d client_secret=dev-only-agent-secret
+
+## Who can do what
+
+The tenant, name and roles come only from the verified token, never from the request.
+
+| Role | Can |
+|---|---|
+| `agent` | request, capture, void and undo **its own** holds |
+| `approver` | approve, deny or undo any hold in the tenant, and see mismatches |
+| `admin` | create budgets |
+
+Nobody can decide on their own request. Anything in another tenant answers 404.
+
+## API
+
+Agents can use MCP at `/mcp` (stateless HTTP) with the tools `list_budgets`, `request_hold`, `get_hold`,
+`capture_hold`, `undo_hold` and `undo_task`, or REST:
 
 | Call | Does |
 |---|---|
-| `POST /budgets` `{name, currency, amount}` | create a funded budget |
-| `GET /budgets/{id}` | available, held and spent |
-| `POST /holds` `{budgetId, taskId?, agentId, action, target, amount}` with an `Idempotency-Key` header | reserve budget |
-| `GET /holds/{id}` | hold status |
-| `POST /holds/{id}/capture` | queue the action; poll the hold for the result |
-| `POST /holds/{id}/void` | release a hold that was not captured |
-| `POST /holds/{id}/undo` | void or reverse, whichever the hold needs |
-| `POST /tasks/{taskId}/undo` | undo every hold in a task, newest first |
-| `GET /mismatches` | where the provider's records disagree with ours |
+| `POST /api/budgets` `{name, currency, amount, approvalAbove}` | create a funded budget |
+| `GET /api/budgets`, `GET /api/budgets/{id}` | available, held and spent |
+| `POST /api/holds` `{budgetId, taskId?, action, target, amount}` with an `Idempotency-Key` header | reserve budget |
+| `GET /api/holds/{id}`, `GET /api/holds?status=` | hold status |
+| `POST /api/holds/{id}/approve` and `/deny` | decide on a hold above `approvalAbove` |
+| `POST /api/holds/{id}/capture` | queue the action; poll the hold for the result |
+| `POST /api/holds/{id}/void` | release a hold that was not captured |
+| `POST /api/holds/{id}/undo` | void or reverse, whichever the hold needs |
+| `POST /api/tasks/{taskId}/undo` | undo every hold in a task, newest first |
+| `GET /api/mismatches` | where the provider's records disagree with ours |
 
 Amounts are whole minor units (paise, cents).
 
@@ -31,6 +61,7 @@ Amounts are whole minor units (paise, cents).
     POST capture -> Postgres (status + outbox row) -> relay -> Kafka -> worker -> provider
                                                                           reconciler -^
 
+    AWAITING_APPROVAL -> AUTHORIZED | DENIED | VOIDED | EXPIRED (after 1 day)
     AUTHORIZED -> VOIDED | EXPIRED (after 15 minutes)
     AUTHORIZED -> CAPTURE_PENDING -> CAPTURE_UNKNOWN -> CAPTURED | FAILED
     CAPTURED -> REVERSAL_PENDING -> REVERSAL_UNKNOWN -> REVERSED | REVERSAL_FAILED
@@ -53,6 +84,12 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
   Postgres and Kafka. Messages can arrive twice; only the first finds the hold `PENDING`.
 - **No dead-letter topic.** A message is just a hold id and Postgres has the truth. If one is lost, the
   reconciler queues the hold again, which is safe because `PENDING` means the provider was not called.
+- **Circuit breaker.** When half of the last 100 calls gave no clear answer, the worker stops calling the
+  provider for a minute. Those holds stay `PENDING`, because we know they did not run, and are queued again.
+- **Two ways in.** Agents send a bearer token with every request. People get a session cookie with CSRF
+  protection, and their tokens never reach the browser.
+- **One trace per hold.** The outbox row stores the trace id, so a trace runs from the agent's request through
+  Kafka to the provider call.
 - **Undoing a task is a saga.** Each hold is its own transaction, and calling undo again finishes a partial
   one. If an action's result is unknown, the undo waits until it is known.
 - **The audit reports, it does not repair.** A duplicate or missing payment needs a person.
@@ -65,13 +102,32 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
   total; the tests rebuild them from the ledger and compare.
 - **Capture takes no details.** The agent cannot change the action or amount after approval.
 
+## Deploy
+
+`docker build -t agenthold .` gives an image that runs as a non-root user and logs JSON. Set:
+
+| Variable | Value |
+|---|---|
+| `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` | Postgres |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka. Create the `hold-work` topic yourself to choose its replication |
+| `AGENTHOLD_ISSUER` | the OpenID Connect issuer URL |
+| `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_IDP_CLIENT_ID`, `..._CLIENT_SECRET` | the login client |
+| `PROVIDER_URL` | the payment provider |
+| `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` | trace collector |
+
+Tokens need the audience `agenthold`, a `tenant` claim, a `roles` list and `preferred_username`. Users must not
+be able to edit their own tenant. `keycloak/agenthold-realm.json` shows the setup, but it is for development
+only: its passwords are public.
+
+- Put it behind a proxy that ends TLS and **overwrites** the `X-Forwarded-*` headers, which the app trusts.
+- Keep port 8081 private. It serves metrics and `/actuator/health/liveness` and `/readiness`.
+- Alert on `agenthold_holds_unknown`, `agenthold_outbox_waiting` and `agenthold_mismatches`.
+- With several instances, use sticky sessions: sessions are kept in memory. Everything else can run in parallel.
+
 ## Known limits
 
-- No authentication yet, so the server only listens on localhost.
+- The provider is a fake. A real one needs its own `ProviderClient`, with credentials.
 - A provider that runs an action more than 2 minutes late is reported as a mismatch, not prevented.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.
-- No circuit breaker: while the provider is down, captures wait in `UNKNOWN` with their money held.
-
-## Next
-
-Phase 3: MCP endpoint, OAuth2, tracing, approval screen.
+- No rate limiting: do that in the proxy.
+- Any agent can spend from any budget in its tenant, and budgets cannot be topped up or closed yet.

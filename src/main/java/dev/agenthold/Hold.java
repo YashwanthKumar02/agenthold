@@ -3,11 +3,14 @@ package dev.agenthold;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
-public record Hold(UUID id, UUID budgetId, String taskId, String agentId, String action, String target,
-		long amount, Status status, boolean undoRequested, OffsetDateTime expiresAt) {
+public record Hold(UUID id, String tenantId, UUID budgetId, String taskId, String agentId, String action,
+		String target, long amount, Status status, boolean undoRequested, String decidedBy, OffsetDateTime decidedAt,
+		OffsetDateTime createdAt, OffsetDateTime expiresAt) {
 
 	/** Each status says which account the hold's money sits in while the hold is in it. */
 	public enum Status {
+
+		AWAITING_APPROVAL("HELD"), DENIED("AVAILABLE"),
 
 		AUTHORIZED("HELD"), VOIDED("AVAILABLE"), EXPIRED("AVAILABLE"),
 
@@ -25,7 +28,7 @@ public record Hold(UUID id, UUID budgetId, String taskId, String agentId, String
 	}
 
 	HoldRequest request() {
-		return new HoldRequest(budgetId, taskId, agentId, action, target, amount);
+		return new HoldRequest(budgetId, taskId, action, target, amount);
 	}
 
 }
