@@ -1,20 +1,25 @@
 package dev.agenthold;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
+import dev.agenthold.Connector.Kind;
+import dev.agenthold.Connector.Transaction;
 import dev.agenthold.Hold.Status;
-import dev.agenthold.ProviderClient.Kind;
-import dev.agenthold.ProviderClient.Transaction;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClientException;
 
 /** Compares our books with the provider's. The 10 second waits outlast any provider call still running. */
 @Component
@@ -25,7 +30,7 @@ class Reconciler {
 	record Mismatch(UUID holdId, String detail) {
 	}
 
-	private record Unknown(UUID id, Status status, boolean giveUp) {
+	private record Unknown(UUID id, boolean overdue, boolean repeatable) {
 	}
 
 	private final JdbcClient jdbc;
@@ -54,16 +59,51 @@ class Reconciler {
 	@Scheduled(fixedDelay = 10_000)
 	void resolveUnknown() {
 		var unknown = jdbc.sql("""
-				select id, status, updated_at < now() - interval '2 minutes' as give_up from hold
+				select id, updated_at < now() - interval '2 minutes' as overdue,
+				       updated_at > now() - interval '23 hours' as repeatable from hold
 				where status in ('CAPTURE_UNKNOWN', 'REVERSAL_UNKNOWN') and updated_at < now() - interval '10 seconds'
-				order by updated_at limit 100""").query(Unknown.class).list();
-		for (Unknown hold : unknown) {
-			Kind kind = hold.status() == Status.CAPTURE_UNKNOWN ? Kind.EXECUTE : Kind.REVERSE;
-			boolean done = provider.transactions(hold.id()).stream().anyMatch(t -> t.kind() == kind);
-			// A missing transaction may only be late, so wait before deciding that it never happened.
-			if (done || hold.giveUp()) {
-				holds.finish(hold.id(), done);
+				order by random() limit 100""").query(Unknown.class).list();
+		for (Unknown row : unknown) {
+			try {
+				resolve(holds.anyHold(row.id()).orElseThrow(), row);
 			}
+			catch (HttpClientErrorException e) {
+				log.warn("The provider would not say what happened to hold {}", row.id(), e);
+			}
+			catch (RestClientException e) {
+				// Probably down. Stop, so the next 99 timeouts do not hold up everything else.
+				log.warn("The provider did not answer about hold {}", row.id(), e);
+				return;
+			}
+		}
+	}
+
+	private void resolve(Hold hold, Unknown row) {
+		Kind kind = hold.status() == Status.CAPTURE_UNKNOWN ? Kind.EXECUTE : Kind.REVERSE;
+		Optional<Boolean> done = provider.lookUp(hold, kind);
+		// A missing transaction may only be late, so wait before deciding that it never happened.
+		if (done.isEmpty() && row.overdue()) {
+			if (provider.safeToRepeat() && row.repeatable() && !hold.undoRequested()) {
+				done = provider.ready() ? provider.send(hold, kind) : Optional.empty();
+			}
+			else {
+				done = Optional.of(false);
+			}
+		}
+		done.ifPresent(result -> holds.finish(hold.id(), result));
+	}
+
+	/** Checks one hold now, because the provider told us that something changed. */
+	void settle(UUID id) {
+		Hold hold = holds.anyHold(id).orElse(null);
+		if (hold == null) {
+			return; // Made by another AgentHold that shares this provider account.
+		}
+		if (hold.status() == Status.CAPTURE_UNKNOWN) {
+			provider.lookUp(hold, Kind.EXECUTE).ifPresent(done -> holds.finish(id, done));
+		}
+		else if (hold.status().account.equals("SPENT") && provider.lookUp(hold, Kind.EXECUTE).equals(Optional.of(false))) {
+			holds.failLate(id);
 		}
 	}
 
@@ -81,11 +121,10 @@ class Reconciler {
 	}
 
 	/** Records settled holds that the provider sees differently. A person decides what to do about them. */
-	// shortcut: reads the provider's whole history, page by date once it is too big for one response
 	@Scheduled(fixedDelay = 60_000)
 	void audit() {
 		// Fetched before the holds: a hold that has not changed for 10 seconds was already settled by then.
-		Map<UUID, List<Transaction>> theirs = provider.allTransactions()
+		Map<UUID, List<Transaction>> theirs = provider.transactionsSince(Instant.now().minus(Duration.ofDays(2)))
 			.stream()
 			.collect(Collectors.groupingBy(Transaction::reference));
 		var settled = jdbc.sql("""
@@ -95,6 +134,10 @@ class Reconciler {
 			.list();
 		for (Hold hold : settled) {
 			var found = theirs.getOrDefault(hold.id(), List.of());
+			if (hold.status() == Status.CAPTURED && ProviderClient.result(found, Kind.EXECUTE).equals(Optional.of(false))) {
+				holds.failLate(hold.id());
+				continue;
+			}
 			check(hold, found, Kind.EXECUTE, hold.status().account.equals("SPENT") || hold.status() == Status.REVERSED);
 			check(hold, found, Kind.REVERSE, hold.status() == Status.REVERSED);
 		}
@@ -121,7 +164,7 @@ class Reconciler {
 	}
 
 	private void check(Hold hold, List<Transaction> found, Kind kind, boolean expected) {
-		var amounts = found.stream().filter(t -> t.kind() == kind).map(Transaction::amount).toList();
+		var amounts = found.stream().filter(t -> t.kind() == kind && !t.failed()).map(Transaction::amount).toList();
 		var ours = expected ? List.of(hold.amount()) : List.<Long>of();
 		if (!amounts.equals(ours)) {
 			String detail = "%s while %s: we recorded %s, the provider has %s".formatted(kind, hold.status(), ours,

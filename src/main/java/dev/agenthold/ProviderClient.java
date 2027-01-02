@@ -1,43 +1,27 @@
 package dev.agenthold;
 
-import java.net.http.HttpClient;
-import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import dev.agenthold.Connector.Kind;
+import dev.agenthold.Connector.Transaction;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+/** Calls the connector, and stops calling it for a while when the provider looks down. */
 @Component
 class ProviderClient {
 
-	enum Kind {
-		EXECUTE, REVERSE
-	}
-
-	record Transaction(UUID reference, Kind kind, long amount) {
-	}
-
-	private final RestClient http;
+	private final Connector connector;
 
 	/** Opens for a minute once half of the last 100 calls gave no clear answer. */
 	private final CircuitBreaker breaker = CircuitBreaker.ofDefaults("provider");
 
-	ProviderClient(RestClient.Builder builder, @Value("${provider.url}") String url) {
-		var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-			.version(HttpClient.Version.HTTP_1_1)
-			.connectTimeout(Duration.ofSeconds(2))
-			.build());
-		factory.setReadTimeout(Duration.ofSeconds(2));
-		this.http = builder.baseUrl(url).requestFactory(factory).build();
+	ProviderClient(Connector connector) {
+		this.connector = connector;
 	}
 
 	/** False while the provider looks down. After true, call either send or skip. */
@@ -53,17 +37,9 @@ class ProviderClient {
 	Optional<Boolean> send(Hold hold, Kind kind) {
 		long start = System.nanoTime();
 		try {
-			http.post()
-				.uri("/transactions?reference={id}&kind={kind}&action={action}&target={target}&amount={amount}",
-						hold.id(), kind, hold.action(), hold.target(), hold.amount())
-				.retrieve()
-				.toBodilessEntity();
+			boolean done = connector.send(hold, kind);
 			breaker.onSuccess(System.nanoTime() - start, TimeUnit.NANOSECONDS);
-			return Optional.of(true);
-		}
-		catch (HttpClientErrorException.UnprocessableContent refused) {
-			breaker.onSuccess(System.nanoTime() - start, TimeUnit.NANOSECONDS);
-			return Optional.of(false);
+			return Optional.of(done);
 		}
 		catch (RestClientException unclear) {
 			breaker.onError(System.nanoTime() - start, TimeUnit.NANOSECONDS, unclear);
@@ -71,17 +47,22 @@ class ProviderClient {
 		}
 	}
 
-	List<Transaction> transactions(UUID reference) {
-		return http.get()
-			.uri("/transactions?reference={id}", reference)
-			.retrieve()
-			.body(new ParameterizedTypeReference<>() {
-			});
+	boolean safeToRepeat() {
+		return connector.safeToRepeat();
 	}
 
-	List<Transaction> allTransactions() {
-		return http.get().uri("/transactions").retrieve().body(new ParameterizedTypeReference<>() {
-		});
+	/** What the provider's own records say: done, failed, or empty if they have nothing. */
+	Optional<Boolean> lookUp(Hold hold, Kind kind) {
+		return result(connector.transactions(hold), kind);
+	}
+
+	List<Transaction> transactionsSince(Instant start) {
+		return connector.transactionsSince(start);
+	}
+
+	static Optional<Boolean> result(List<Transaction> found, Kind kind) {
+		var ofKind = found.stream().filter(t -> t.kind() == kind).toList();
+		return ofKind.isEmpty() ? Optional.empty() : Optional.of(ofKind.stream().anyMatch(t -> !t.failed()));
 	}
 
 }

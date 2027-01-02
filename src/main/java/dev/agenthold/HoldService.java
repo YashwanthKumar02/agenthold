@@ -216,6 +216,19 @@ public class HoldService {
 		}
 	}
 
+	/** The provider accepted the action, but later said that it failed after all. */
+	@Transactional
+	public void failLate(UUID id) {
+		Hold hold = lock(id);
+		if (hold.status() == Status.CAPTURED || hold.status() == Status.REVERSAL_FAILED) {
+			move(hold, Status.FAILED);
+		}
+	}
+
+	Optional<Hold> anyHold(UUID id) {
+		return jdbc.sql("select * from hold where id = ?").param(id).query(Hold.class).optional();
+	}
+
 	List<UUID> overdueHolds() {
 		return jdbc.sql("select id from hold where status in ('AWAITING_APPROVAL', 'AUTHORIZED') and expires_at <= now() "
 				+ "order by expires_at limit 500")

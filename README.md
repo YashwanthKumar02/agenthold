@@ -88,11 +88,34 @@ how it behaves until the next change: `NONE`, `REFUSE`, `SLOW_DONE` (does it, an
 Try `SLOW_DONE`, capture a hold, and kill the app while its status is `CAPTURE_UNKNOWN`. After a restart the
 hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one payment.
 
+## Refund on Stripe
+
+AgentHold can refund Stripe payments in test mode. It refuses live keys for now. Set these, then start it as usual:
+
+| Variable | Value |
+|---|---|
+| `AGENTHOLD_PROVIDER` | `stripe` |
+| `STRIPE_API_KEY` | a test key that can read PaymentIntents and write Refunds |
+| `STRIPE_TENANT` | the one tenant that may use this Stripe account |
+| `STRIPE_WEBHOOK_SECRET` | optional, to settle results sooner. Send `refund.*` events to `/webhooks/stripe` |
+
+A hold's action is then `refund`, its target a PaymentIntent such as `pi_123`, and the budget must be in the
+payment's currency. `STRIPE_API_KEY=... ./mvnw test -Dtest=StripeLiveTests` checks the connection against the real
+Stripe. The other tests use a stand-in written from Stripe's documentation.
+
+To add another provider, implement `Connector`.
+
 ## Design decisions
 
 - **The provider timed out. Did it happen?** The hold is marked `UNKNOWN` *before* the call, so a timeout or a
   crash leaves a status that is already true. Nothing retries it. The reconciler asks the provider, and only
   after 2 minutes without a transaction does it decide that nothing happened.
+- **Retrying a Stripe refund is safe, for a day.** The hold's id is Stripe's `Idempotency-Key` and is also stored on
+  the refund. If Stripe has no record of the refund after 2 minutes, it is sent again with the same key. Stripe may
+  forget keys after 24 hours, so after 23 AgentHold only looks and never sends.
+- **A refund can fail after it succeeded.** Stripe may report this later. The money then goes back to the budget.
+- **Stripe's messages are only hints.** A signed message makes AgentHold ask Stripe for the current state, so late,
+  repeated or reordered messages do no harm.
 - **Transactional outbox.** The status and the outbox row commit together, so a capture is never lost. Work can
   arrive twice; only the first finds the hold `PENDING`.
 - **Kafka is optional.** By default the outbox table is the queue, so Postgres is all you run. Kafka spreads the
@@ -128,7 +151,7 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
 | `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka, if you use it. Create the `hold-work` topic yourself to choose its replication |
 | `AGENTHOLD_ISSUER` | the OpenID Connect issuer URL |
 | `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_IDP_CLIENT_ID`, `..._CLIENT_SECRET` | the login client |
-| `PROVIDER_URL` | the payment provider |
+| `PROVIDER_URL` | the payment provider, unless you use Stripe |
 | `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` | trace collector |
 
 Tokens need the audience `agenthold`, a `tenant` claim, a `roles` list and `preferred_username`. Users must not
@@ -142,7 +165,9 @@ only: its passwords are public.
 
 ## Known limits
 
-- The provider is a fake. A real one needs its own `ProviderClient`, with credentials.
+- Stripe refunds work in test mode only, with one Stripe account for the whole server.
+- A finished Stripe refund cannot be undone, because Stripe has no way to take it back.
+- If Stripe reports a late failure more than a day after the refund and its message is lost, nobody is told.
 - A provider that runs an action more than 2 minutes late is reported as a mismatch, not prevented.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.
 - No rate limiting: do that in the proxy.

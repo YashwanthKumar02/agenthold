@@ -1,0 +1,37 @@
+package dev.agenthold;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * How AgentHold talks to one provider. Implement this to add another one. Every transaction must carry the hold's
+ * id, because that is how an unknown result is settled later.
+ */
+interface Connector {
+
+	enum Kind {
+		EXECUTE, REVERSE
+	}
+
+	/** What the provider has on record. Failed means it was accepted once, but did not happen in the end. */
+	record Transaction(UUID reference, Kind kind, long amount, boolean failed) {
+	}
+
+	/** Throws a ResponseStatusException if the provider could never carry this out. Nothing is reserved yet. */
+	default void check(Caller caller, HoldRequest request, String currency) {
+	}
+
+	/** True if done, false if refused. Throws a RestClientException if the result is not certain. */
+	boolean send(Hold hold, Kind kind);
+
+	/** True if sending the same hold again within a day can never do it twice. */
+	default boolean safeToRepeat() {
+		return false;
+	}
+
+	List<Transaction> transactions(Hold hold);
+
+	List<Transaction> transactionsSince(Instant start);
+
+}
