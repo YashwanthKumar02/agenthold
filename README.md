@@ -4,20 +4,33 @@ Card-style authorization for AI agents. Before an agent does something that cost
 **hold**. The hold reserves budget, and is later **captured** (the action runs), **voided** or **expires**.
 A captured action can be **undone**, and every hold is checked against the provider's own records.
 
-## Run
+## Try it
+
+Needs only Docker, with about 2 GB of free memory:
+
+    git clone https://github.com/YashwanthKumar02/agenthold.git && cd agenthold
+    docker compose -f demo.yaml up --build
+
+The first build downloads everything and takes a few minutes. A scripted agent then refunds a small order by itself,
+and asks a person about a large one. Open http://localhost:8080, sign in as `asha` / `dev-only` and decide. The
+payment provider is a fake, so no money moves.
+
+## Develop
 
 Needs JDK 25, Node and Docker. Set `JAVA_HOME`, then:
 
     cd ui && npm ci && npm run build && cd ..            # the approval page
     java src/test/java/dev/agenthold/FakeProvider.java   # fake payment provider on port 9090
-    ./mvnw spring-boot:run                               # starts Postgres, Kafka, Keycloak and Jaeger
+    ./mvnw spring-boot:run                               # starts Postgres, Keycloak and Jaeger
     ./mvnw verify                                        # tests, on throwaway containers
 
-The first start takes a minute or two while Keycloak sets itself up. Then open:
+Then open:
 
 - http://localhost:8080 to create a budget and approve holds. Sign in as `asha` / `dev-only` (tenant acme) or
   `gita` / `dev-only` (tenant globex).
 - http://localhost:16686 for traces, and http://localhost:8081/actuator/prometheus for metrics.
+
+To run on Kafka, set `AGENTHOLD_QUEUE=kafka` and `SPRING_DOCKER_COMPOSE_PROFILES_ACTIVE=kafka` first.
 
 Get an agent token (`globex-agent` / `dev-only-globex-secret` is an agent in the other tenant):
 
@@ -58,8 +71,8 @@ Amounts are whole minor units (paise, cents).
 
 ## How a capture works
 
-    POST capture -> Postgres (status + outbox row) -> relay -> Kafka -> worker -> provider
-                                                                          reconciler -^
+    POST capture -> Postgres (status + outbox row) -> queue -> worker -> provider
+                                                                reconciler -^
 
     AWAITING_APPROVAL -> AUTHORIZED | DENIED | VOIDED | EXPIRED (after 1 day)
     AUTHORIZED -> VOIDED | EXPIRED (after 15 minutes)
@@ -80,8 +93,10 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
 - **The provider timed out. Did it happen?** The hold is marked `UNKNOWN` *before* the call, so a timeout or a
   crash leaves a status that is already true. Nothing retries it. The reconciler asks the provider, and only
   after 2 minutes without a transaction does it decide that nothing happened.
-- **Transactional outbox.** The status and the outbox row commit together, so a capture is never lost between
-  Postgres and Kafka. Messages can arrive twice; only the first finds the hold `PENDING`.
+- **Transactional outbox.** The status and the outbox row commit together, so a capture is never lost. Work can
+  arrive twice; only the first finds the hold `PENDING`.
+- **Kafka is optional.** By default the outbox table is the queue, so Postgres is all you run. Kafka spreads the
+  work over more instances. The same tests run on both.
 - **No dead-letter topic.** A message is just a hold id and Postgres has the truth. If one is lost, the
   reconciler queues the hold again, which is safe because `PENDING` means the provider was not called.
 - **Circuit breaker.** When half of the last 100 calls gave no clear answer, the worker stops calling the
@@ -89,7 +104,7 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
 - **Two ways in.** Agents send a bearer token with every request. People get a session cookie with CSRF
   protection, and their tokens never reach the browser.
 - **One trace per hold.** The outbox row stores the trace id, so a trace runs from the agent's request through
-  Kafka to the provider call.
+  the queue to the provider call.
 - **Undoing a task is a saga.** Each hold is its own transaction, and calling undo again finishes a partial
   one. If an action's result is unknown, the undo waits until it is known.
 - **The audit reports, it does not repair.** A duplicate or missing payment needs a person.
@@ -109,7 +124,8 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
 | Variable | Value |
 |---|---|
 | `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` | Postgres |
-| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka. Create the `hold-work` topic yourself to choose its replication |
+| `AGENTHOLD_QUEUE` | `postgres` (the default) or `kafka` |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka, if you use it. Create the `hold-work` topic yourself to choose its replication |
 | `AGENTHOLD_ISSUER` | the OpenID Connect issuer URL |
 | `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_IDP_CLIENT_ID`, `..._CLIENT_SECRET` | the login client |
 | `PROVIDER_URL` | the payment provider |
@@ -131,3 +147,13 @@ only: its passwords are public.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.
 - No rate limiting: do that in the proxy.
 - Any agent can spend from any budget in its tenant, and budgets cannot be topped up or closed yet.
+
+## Branches and releases
+
+Branch from `develop` and open pull requests into it. The tests must pass before merging. Releases go from
+`develop` to a `release-x.x.x` branch, then to `main`, where they are tagged. [CHANGELOG.md](CHANGELOG.md) lists
+what changed.
+
+## Licence
+
+[Apache 2.0](LICENSE)

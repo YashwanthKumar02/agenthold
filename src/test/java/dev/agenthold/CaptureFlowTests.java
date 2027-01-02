@@ -16,11 +16,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-/** The whole path: capture, outbox, Kafka, worker, provider, reconciler. */
+/** The whole path: capture, outbox, queue, worker, provider, reconciler. KafkaFlowTests repeats it on Kafka. */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest
 class CaptureFlowTests {
@@ -48,9 +47,6 @@ class CaptureFlowTests {
 
 	@Autowired
 	Reconciler reconciler;
-
-	@Autowired
-	KafkaTemplate<String, String> kafka;
 
 	@Autowired
 	JdbcClient jdbc;
@@ -89,15 +85,15 @@ class CaptureFlowTests {
 		awaitTimedOut(id);
 		assertBalances(600, 400, 0);
 
-		// Even repeated Kafka messages must not start it again.
-		kafka.send(OutboxRelay.TOPIC, id.toString(), id.toString()).join();
-		kafka.send(OutboxRelay.TOPIC, id.toString(), id.toString()).join();
+		// Even repeated messages must not start it again.
+		deliverAgain(id);
+		deliverAgain(id);
 
 		makeOlder(id, "15 seconds");
 		reconciler.resolveUnknown();
 		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.CAPTURED);
 		assertBalances(600, 0, 400);
-		kafka.send(OutboxRelay.TOPIC, id.toString(), id.toString()).join();
+		deliverAgain(id);
 		await().during(Duration.ofSeconds(2)).until(() -> sentToProvider(id).equals(List.of("EXECUTE")));
 	}
 
@@ -168,6 +164,10 @@ class CaptureFlowTests {
 
 		reconciler.requeueStuck();
 		awaitStatus(id, Status.CAPTURED);
+	}
+
+	private void deliverAgain(UUID id) {
+		jdbc.sql("insert into outbox (hold_id) values (?)").param(id).update();
 	}
 
 	private UUID authorize(String task, long amount) {

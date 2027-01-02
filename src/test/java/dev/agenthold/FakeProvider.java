@@ -44,7 +44,11 @@ public class FakeProvider {
 	final int port;
 
 	public FakeProvider(int port) throws IOException {
-		HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
+		this("localhost", port);
+	}
+
+	private FakeProvider(String host, int port) throws IOException {
+		HttpServer server = HttpServer.create(new InetSocketAddress(host, port), 0);
 		server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 		server.createContext("/transactions", this::handle);
 		server.createContext("/fault/", exchange -> {
@@ -60,7 +64,7 @@ public class FakeProvider {
 	}
 
 	public static void main(String[] args) throws IOException {
-		System.out.println("Fake provider on port " + new FakeProvider(9090).port);
+		System.out.println("Fake provider on port " + new FakeProvider(args.length > 0 ? args[0] : "localhost", 9090).port);
 	}
 
 	private void handle(HttpExchange exchange) throws IOException {

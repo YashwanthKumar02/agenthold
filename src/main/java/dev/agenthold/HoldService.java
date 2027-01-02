@@ -189,7 +189,7 @@ public class HoldService {
 
 	/**
 	 * Marks a queued hold UNKNOWN before the provider is called. If we crash during the call the stored
-	 * status is already true, and a repeated Kafka message finds nothing to start.
+	 * status is already true, and a repeated message finds nothing to start.
 	 */
 	@Transactional
 	public Optional<Hold> start(UUID id) {
