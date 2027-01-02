@@ -36,12 +36,15 @@ jobs:
         run: |
           start=$SECONDS
           npm install --no-save --prefix "$RUNNER_TEMP" playwright-core@1.56.1 &
+          browser=$!
           docker compose -f demo.yaml up --build --quiet-pull --exit-code-from agent > demo.log 2>&1 &
           demo=$!
-          until grep -q 'Agent: INR 2,500.00 on order-1042 needs a person' demo.log; do
+          # The agent says this once the email about its large refund has arrived.
+          until grep -q 'Open the email at http://localhost:8025' demo.log; do
             kill -0 $demo || { tail -100 demo.log; exit 1; }
             sleep 1
           done
+          wait $browser
           echo "Ready and refunded after $((SECONDS - start)) seconds"
           # A person follows the link in the email, signs in and approves.
           NODE_PATH="$RUNNER_TEMP/node_modules" node demo/approve.cjs || { tail -100 demo.log; exit 1; }
