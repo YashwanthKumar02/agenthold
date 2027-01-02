@@ -175,7 +175,7 @@ class CaptureFlowTests {
 	private UUID authorize(String task, long amount) {
 		return holds
 			.authorize(BOT, UUID.randomUUID().toString(),
-					new HoldRequest(budget.id(), task, "refund", "order 91 & co", amount))
+					new HoldRequest(budget.id(), task, "refund", "order 91 & co", amount, null))
 			.id();
 	}
 

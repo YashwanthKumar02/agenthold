@@ -81,6 +81,19 @@ class StripeFlowTests {
 	}
 
 	@Test
+	void personSeesThePaymentAndWhatWasAlreadyRefunded() {
+		Hold hold = holds.hold(BOT, request(null));
+		var context = requests.context(BOT, hold.id());
+		assertThat(context.paymentUnavailable()).isFalse();
+		assertThat(context.payment()).isEqualTo(new Connector.Payment(900, 250, "INR",
+				java.time.OffsetDateTime.parse("2026-01-01T00:00:00Z"), "Order 91"));
+
+		stripe.fault = Fault.DOWN;
+		assertThat(requests.context(BOT, hold.id()).paymentUnavailable()).isTrue();
+		stripe.fault = Fault.NONE;
+	}
+
+	@Test
 	void refundsOnce() {
 		UUID id = capture();
 		awaitStatus(id, Status.CAPTURED);
@@ -233,7 +246,7 @@ class StripeFlowTests {
 
 	private void assertRejected(Caller caller, Budget from, String action, String target, long amount, String reason) {
 		assertThatThrownBy(() -> requests.request(caller, UUID.randomUUID().toString(),
-				new HoldRequest(from.id(), null, action, target, amount)))
+				new HoldRequest(from.id(), null, action, target, amount, null)))
 			.hasMessageContaining(reason);
 	}
 
@@ -255,7 +268,7 @@ class StripeFlowTests {
 
 	private UUID request(String task) {
 		return requests
-			.request(BOT, UUID.randomUUID().toString(), new HoldRequest(budget.id(), task, "refund", "pi_inr", 400))
+			.request(BOT, UUID.randomUUID().toString(), new HoldRequest(budget.id(), task, "refund", "pi_inr", 400, null))
 			.id();
 	}
 

@@ -2,9 +2,11 @@ package dev.agenthold;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,7 +33,14 @@ class StripeConnector implements Connector {
 	/** These say that the request was wrong, so nothing happened and trying again will not help. */
 	private static final Set<Integer> REFUSED = Set.of(400, 402, 404);
 
-	private record Payment(String currency, @JsonProperty("amount_received") long received) {
+	private record Intent(String currency, @JsonProperty("amount_received") long received) {
+	}
+
+	private record Details(String currency, @JsonProperty("amount_received") long received, long created,
+			String description, @JsonProperty("latest_charge") Charge charge) {
+	}
+
+	private record Charge(@JsonProperty("amount_refunded") long refunded) {
 	}
 
 	private record Refund(String id, long amount, String status, Map<String, String> metadata) {
@@ -80,9 +89,9 @@ class StripeConnector implements Connector {
 		if (!request.target().matches("pi_[A-Za-z0-9_]+")) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The target must be a payment id like pi_123");
 		}
-		Payment payment;
+		Intent payment;
 		try {
-			payment = http.get().uri("/v1/payment_intents/{id}", request.target()).retrieve().body(Payment.class);
+			payment = http.get().uri("/v1/payment_intents/{id}", request.target()).retrieve().body(Intent.class);
 		}
 		catch (HttpClientErrorException.NotFound e) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe has no payment " + request.target());
@@ -98,6 +107,17 @@ class StripeConnector implements Connector {
 		if (request.amount() > payment.received()) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The refund is larger than the payment");
 		}
+	}
+
+	@Override
+	public Optional<Payment> payment(Hold hold) {
+		Details found = http.get()
+			.uri("/v1/payment_intents/{id}?expand[]=latest_charge", hold.target())
+			.retrieve()
+			.body(Details.class);
+		return Optional.of(new Payment(found.received(), found.charge() == null ? 0 : found.charge().refunded(),
+				found.currency().toUpperCase(), Instant.ofEpochSecond(found.created()).atOffset(ZoneOffset.UTC),
+				found.description()));
 	}
 
 	@Override

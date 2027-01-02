@@ -1,7 +1,9 @@
 package dev.agenthold;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -18,8 +20,17 @@ interface Connector {
 	record Transaction(UUID reference, Kind kind, long amount, boolean failed) {
 	}
 
+	/** The payment that a hold is about. Refunded includes refunds made outside AgentHold. */
+	record Payment(long amount, long refunded, String currency, OffsetDateTime createdAt, String description) {
+	}
+
 	/** Throws a ResponseStatusException if the provider could never carry this out. Nothing is reserved yet. */
 	default void check(Caller caller, HoldRequest request, String currency) {
+	}
+
+	/** Shown to the person who decides. Throws a RestClientException if the provider does not answer. */
+	default Optional<Payment> payment(Hold hold) {
+		return Optional.empty();
 	}
 
 	/** True if done, false if refused. Throws a RestClientException if the result is not certain. */

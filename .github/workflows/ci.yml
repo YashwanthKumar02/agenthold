@@ -35,9 +35,23 @@ jobs:
         shell: bash
         run: |
           start=$SECONDS
-          docker compose -f demo.yaml up --build --quiet-pull --exit-code-from agent | tee demo.log
-          # Compose also reports success when another container stops first, so look for the agent's last step.
-          grep 'Agent: INR 2,500.00 on order-1042 needs a person' demo.log
+          npm install --no-save --prefix "$RUNNER_TEMP" playwright-core@1.56.1 &
+          browser=$!
+          docker compose -f demo.yaml up --build --quiet-pull --exit-code-from agent > demo.log 2>&1 &
+          demo=$!
+          # The agent says this once the email about its large refund has arrived.
+          until grep -q 'Open the email at http://localhost:8025' demo.log; do
+            kill -0 $demo || { tail -100 demo.log; exit 1; }
+            sleep 1
+          done
+          wait $browser
           echo "Ready and refunded after $((SECONDS - start)) seconds"
-        env:
-          WAIT_FOR_APPROVAL: 'no'
+          # A person follows the link in the email, signs in and approves.
+          NODE_PATH="$RUNNER_TEMP/node_modules" node demo/approve.cjs || { tail -100 demo.log; exit 1; }
+          timeout 60 tail --pid=$demo -f /dev/null
+          grep 'Agent: approved, and refunded' demo.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: approval-page
+          path: '*.png'

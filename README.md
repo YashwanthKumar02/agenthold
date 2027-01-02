@@ -12,8 +12,8 @@ Needs only Docker, with about 2 GB of free memory:
     docker compose -f demo.yaml up --build
 
 The first build downloads everything and takes a few minutes. A scripted agent then refunds a small order by itself,
-is refused one that breaks the budget's rules, and asks a person about a large one. Open http://localhost:8080, sign in as `asha` / `dev-only` and decide. The
-payment provider is a fake, so no money moves.
+is refused one that breaks the budget's rules, and asks a person about a large one. Open the alert at http://localhost:8025, follow its link, sign in as
+`asha` / `dev-only` and decide. The payment provider and the mail server are fakes, so no money or mail leaves.
 
 ## Develop
 
@@ -44,8 +44,8 @@ The tenant, name and roles come only from the verified token, never from the req
 | Role | Can |
 |---|---|
 | `agent` | request, capture, void and undo **its own** holds |
-| `approver` | approve, deny or undo any hold in the tenant, and see mismatches |
-| `admin` | create, top up and close budgets, and set their rules |
+| `approver` | approve, deny or undo any hold in the tenant, and see mismatches and the history |
+| `admin` | create, top up and close budgets, set their rules, and see the history |
 
 Nobody can decide on their own request. Anything in another tenant answers 404.
 
@@ -63,13 +63,17 @@ Agents can use MCP at `/mcp` (stateless HTTP) with the tools `list_budgets`, `re
 | `POST /api/budgets/{id}/rules/trial` `{rules, days}` | what these rules would have blocked, without saving them |
 | `GET /api/agents` | the agent names seen so far, to use in rules |
 | `GET /api/budgets`, `GET /api/budgets/{id}` | available, held and spent |
-| `POST /api/holds` `{budgetId, taskId?, action, target, amount}` with an `Idempotency-Key` header | reserve budget |
+| `POST /api/holds` `{budgetId, taskId?, action, target, amount, reason?}` with an `Idempotency-Key` header | reserve budget |
 | `GET /api/holds/{id}`, `GET /api/holds?status=` | hold status |
+| `GET /api/holds/{id}/context` | for approvers: the payment, and earlier requests on the same target |
 | `POST /api/holds/{id}/approve` and `/deny` | decide on a hold above `approvalAbove` |
 | `POST /api/holds/{id}/capture` | queue the action; poll the hold for the result |
 | `POST /api/holds/{id}/void` | release a hold that was not captured |
 | `POST /api/holds/{id}/undo` | void or reverse, whichever the hold needs |
 | `POST /api/tasks/{taskId}/undo` | undo every hold in a task, newest first |
+| `GET /api/history?q=&before=` | what happened and who did it, newest first, 50 at a time |
+| `GET /api/history/export?q=` | the same as a CSV file |
+| `GET /api/history/check` | finds entries that were edited or removed |
 | `GET /api/mismatches` | where the provider's records disagree with ours |
 
 Amounts are whole minor units (paise, cents).
@@ -86,6 +90,34 @@ count money that came back. The agent is the token's `preferred_username`.
 
 Before saving, **try the rules** on up to 90 days of past requests, on the page or with the API. You see how many they
 would have blocked, and why.
+
+## Alerts
+
+When a request waits for a person, AgentHold can tell them on Slack, by email, or both. Each tenant has its own
+settings, here for `acme`:
+
+| Variable | Value |
+|---|---|
+| `AGENTHOLD_URL` | the address people open, used in the link |
+| `AGENTHOLD_ALERTS_ACME_SLACK` | a Slack [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks). Keep it secret |
+| `AGENTHOLD_ALERTS_ACME_EMAIL` | one or more addresses, separated by commas |
+| `SPRING_MAIL_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD` | your mail server, for email |
+| `AGENTHOLD_ALERTS_FROM` | the sender's address, for email |
+
+Environment variables only suit tenants with lowercase letters and digits in their name. For others, set
+`agenthold.alerts.<tenant>` in `SPRING_APPLICATION_JSON`.
+
+Alerts include the agent's reason, so they can contain what the agent knows about a customer. They only link to the
+page: nobody can decide without signing in.
+
+## History
+
+Every request, decision and budget change is kept with who did it. Each budget's entries form a chain: an entry's code
+covers its contents and the code before it, and is made with `AGENTHOLD_HISTORY_KEY`, which is not in the database. The
+page's **Check for edits** finds any entry that was changed, removed or moved.
+
+It cannot find two things: edits by someone who also has the key, and a database put back to an older copy. Against the
+second, download the history now and then, and compare the last codes.
 
 ## How a capture works
 
@@ -113,7 +145,7 @@ AgentHold can refund Stripe payments in test mode. It refuses live keys for now.
 | Variable | Value |
 |---|---|
 | `AGENTHOLD_PROVIDER` | `stripe` |
-| `STRIPE_API_KEY` | a test key that can read PaymentIntents and write Refunds |
+| `STRIPE_API_KEY` | a test key that can read PaymentIntents and Charges, and write Refunds |
 | `STRIPE_TENANT` | the one tenant that may use this Stripe account |
 | `STRIPE_WEBHOOK_SECRET` | optional, to settle results sooner. Send `refund.*` events to `/webhooks/stripe` |
 
@@ -159,6 +191,10 @@ To add another provider, implement `Connector`.
 - **A trial is the real check.** Trying rules runs the same code as enforcing them, on past requests in order. A request
   the rules would have blocked does not count towards later totals. Requests refused at the time are not stored, so they
   are not tried.
+- **Alerts are sent until they work.** They are stored in the same transaction as the request and retried, after 1
+  minute at first and then up to an hour apart, until somebody decides. A crash at the wrong moment can send one twice.
+- **Agents' words are not trusted.** They are shown as plain text in Slack, on one line in emails, and cannot run as
+  formulas in the exported file.
 - **Idempotency.** A unique `(budget_id, idempotency_key)` makes retries return the first hold. Reusing a key
   for a different request gives 422. A declined request is not stored, so its key can be retried.
 - **Settle once.** Every status change locks the hold row first, so racing calls take turns.
@@ -177,6 +213,8 @@ To add another provider, implement `Connector`.
 | `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka, if you use it. Create the `hold-work` topic yourself to choose its replication |
 | `AGENTHOLD_ISSUER` | the OpenID Connect issuer URL |
 | `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_IDP_CLIENT_ID`, `..._CLIENT_SECRET` | the login client |
+| `AGENTHOLD_HISTORY_KEY` | a random secret of 16 characters or more. Required, and it must stay the same |
+| `AGENTHOLD_URL` and the other alert settings | see [Alerts](#alerts) |
 | `AGENTHOLD_UNDO_WINDOW` | how long an action that cannot be reversed waits, `60s` by default |
 | `PROVIDER_URL` | the payment provider, unless you use Stripe |
 | `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` | trace collector |
@@ -187,7 +225,8 @@ only: its passwords are public.
 
 - Put it behind a proxy that ends TLS and **overwrites** the `X-Forwarded-*` headers, which the app trusts.
 - Keep port 8081 private. It serves metrics and `/actuator/health/liveness` and `/readiness`.
-- Alert on `agenthold_holds_unknown`, `agenthold_outbox_waiting` and `agenthold_mismatches`.
+- Alert on `agenthold_holds_unknown`, `agenthold_outbox_waiting`, `agenthold_mismatches` and
+  `agenthold_alerts_late`.
 - With several instances, use sticky sessions: sessions are kept in memory. Everything else can run in parallel.
 
 ## Known limits
@@ -197,6 +236,7 @@ only: its passwords are public.
 - A provider that runs an action more than 2 minutes late is reported as a mismatch, not prevented.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.
 - No rate limiting: do that in the proxy.
+- Requests that were refused are not in the history. Neither is anything from before 0.5.0.
 - A trial covers the newest 10,000 requests, and says so when there were more.
 - If two admins edit the same rules at once, the last one to save wins.
 

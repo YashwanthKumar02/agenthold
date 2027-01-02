@@ -162,7 +162,7 @@ class RuleTests {
 
 	private Hold spend(Caller agent, Budget budget, String action, long amount) {
 		return holds.authorize(agent, UUID.randomUUID().toString(),
-				new HoldRequest(budget.id(), null, action, "order-91", amount));
+				new HoldRequest(budget.id(), null, action, "order-91", amount, null));
 	}
 
 	private void makeOlder(Hold hold, int hours) {

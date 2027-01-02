@@ -29,6 +29,9 @@ class HoldServiceTests {
 	HoldService holds;
 
 	@Autowired
+	History history;
+
+	@Autowired
 	ExpiryJob expiryJob;
 
 	@Autowired
@@ -45,6 +48,7 @@ class HoldServiceTests {
 			.hasSize(900)
 			.allSatisfy(r -> assertThat((Throwable) r).hasMessageContaining("Insufficient budget"));
 		assertBalances(budget, 0, 10_000, 0);
+		assertThat(history.check(BOT).problems()).isEmpty();
 	}
 
 	@Test
@@ -99,7 +103,7 @@ class HoldServiceTests {
 
 	private Hold authorize(Budget budget, String key, long amount) {
 		return holds.authorize(BOT, key,
-				new HoldRequest(budget.id(), null, "refund", "order-91", amount));
+				new HoldRequest(budget.id(), null, "refund", "order-91", amount, null));
 	}
 
 	/** Checks the stored balances and that replaying the ledger gives the same numbers. */

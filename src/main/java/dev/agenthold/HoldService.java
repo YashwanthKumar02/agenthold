@@ -35,14 +35,20 @@ public class HoldService {
 
 	private final RuleService rules;
 
+	private final History history;
+
+	private final Alerts alerts;
+
 	private final Duration undoWindow;
 
-	HoldService(JdbcClient jdbc, Tracer tracer, Connector connector, RuleService rules,
-			@Value("${agenthold.undo-window}") Duration undoWindow) {
+	HoldService(JdbcClient jdbc, Tracer tracer, Connector connector, RuleService rules, History history,
+			Alerts alerts, @Value("${agenthold.undo-window}") Duration undoWindow) {
 		this.jdbc = jdbc;
 		this.tracer = tracer;
 		this.connector = connector;
 		this.rules = rules;
+		this.history = history;
+		this.alerts = alerts;
 		this.undoWindow = undoWindow;
 	}
 
@@ -55,14 +61,16 @@ public class HoldService {
 			.query(UUID.class)
 			.single();
 		record(id, null, "FUNDING", "AVAILABLE", amount);
-		rules.replace(id, allowed);
+		history.add(id, caller.name(), "BUDGET_CREATED", null, amount,
+				"Approval above " + Money.text(approvalAbove, currency));
+		rules.replace(caller, id, allowed);
 		return findBudget(caller.tenantId(), id);
 	}
 
 	@Transactional
 	public Budget topUp(Caller caller, UUID id, @NotBlank @Size(max = 200) String idempotencyKey, long amount) {
 		// Locked first, so a retry sent at the same moment waits here and then finds the entry.
-		Budget budget = jdbc.sql("select * from budget where id = ? and tenant_id = ? for update")
+		Budget budget = jdbc.sql("select * from budget where id = ? and tenant_id = ? for no key update")
 			.params(id, caller.tenantId())
 			.query(Budget.class)
 			.optional()
@@ -85,15 +93,19 @@ public class HoldService {
 				+ "values (?, 'FUNDING', 'AVAILABLE', ?, ?)")
 			.params(id, amount, idempotencyKey)
 			.update();
+		history.add(id, caller.name(), "TOPPED_UP", null, amount, null);
 		return findBudget(caller.tenantId(), id);
 	}
 
 	/** Stops new requests. Holds that already exist can still finish. */
 	@Transactional
 	public Budget closeBudget(Caller caller, UUID id) {
-		jdbc.sql("update budget set closed = true where id = ? and tenant_id = ?")
+		int closed = jdbc.sql("update budget set closed = true where id = ? and tenant_id = ? and not closed")
 			.params(id, caller.tenantId())
 			.update();
+		if (closed == 1) {
+			history.add(id, caller.name(), "BUDGET_CLOSED", null, null, null);
+		}
 		return findBudget(caller.tenantId(), id);
 	}
 
@@ -106,6 +118,14 @@ public class HoldService {
 			.param("tenant", caller.tenantId())
 			.param("all", caller.seesWholeTenant())
 			.param("name", caller.name())
+			.query(Budget.class)
+			.list();
+	}
+
+	/** Without the limit that keeps the page fast. */
+	List<Budget> allBudgets(Caller caller) {
+		return jdbc.sql("select * from budget where tenant_id = ?")
+			.param(caller.tenantId())
 			.query(Budget.class)
 			.list();
 	}
@@ -153,6 +173,20 @@ public class HoldService {
 			.list();
 	}
 
+	/** What already happened, or may still happen, to the same payment or order. */
+	List<Hold> earlier(Hold hold) {
+		return jdbc.sql("""
+				select * from hold where tenant_id = :tenant and target = :target and id <> :id
+				and created_at <= :created and status not in (:released) order by created_at desc limit 20""")
+			.param("tenant", hold.tenantId())
+			.param("target", hold.target())
+			.param("id", hold.id())
+			.param("created", hold.createdAt())
+			.param("released", Status.RELEASED.stream().map(Status::name).toList())
+			.query(Hold.class)
+			.list();
+	}
+
 	/** Newest first, because a task is undone in the opposite order to how it was done. */
 	public List<UUID> taskHolds(Caller caller, String taskId) {
 		List<UUID> ids = jdbc.sql("""
@@ -178,12 +212,12 @@ public class HoldService {
 		// A concurrent request with the same key waits here until the first one commits or rolls back.
 		var inserted = jdbc.sql("""
 				insert into hold (tenant_id, budget_id, idempotency_key, task_id, agent_id, action, target, amount,
-				                  status, expires_at)
-				values (?, ?, ?, ?, ?, ?, ?, ?, ?, now() + cast(? as interval))
+				                  reason, status, expires_at)
+				values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now() + cast(? as interval))
 				on conflict (budget_id, idempotency_key) do nothing
 				returning *""")
 			.params(caller.tenantId(), request.budgetId(), idempotencyKey, request.taskId(), caller.name(),
-					request.action(), request.target(), request.amount(),
+					request.action(), request.target(), request.amount(), request.reason(),
 					(needsApproval ? Status.AWAITING_APPROVAL : Status.AUTHORIZED).name(),
 					needsApproval ? "1 day" : "15 minutes")
 			.query(Hold.class)
@@ -210,6 +244,12 @@ public class HoldService {
 			throw new ResponseStatusException(HttpStatus.FORBIDDEN, refusal.message());
 		});
 		record(request.budgetId(), inserted.get().id(), "AVAILABLE", "HELD", request.amount());
+		// ALLOWED means that nobody had to approve it.
+		history.add(request.budgetId(), caller.name(), needsApproval ? "REQUESTED" : "ALLOWED", inserted.get(),
+				request.amount(), request.reason());
+		if (needsApproval) {
+			alerts.queue(inserted.get());
+		}
 		return inserted.get();
 	}
 
@@ -235,7 +275,7 @@ public class HoldService {
 				jdbc.sql("update hold set run_at = now() + cast(? as interval) where id = ?")
 					.params(connector.reversible() ? "0" : undoWindow.toString(), notOverdue(hold).id())
 					.update();
-				yield move(hold, Status.CAPTURE_PENDING);
+				yield move(caller.name(), hold, Status.CAPTURE_PENDING);
 			}
 			case CAPTURE_PENDING, CAPTURE_UNKNOWN, CAPTURED -> hold;
 			default -> throw alreadyIn(hold.status());
@@ -246,7 +286,7 @@ public class HoldService {
 	public Hold voidHold(Caller caller, UUID id) {
 		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
-			case AUTHORIZED, AWAITING_APPROVAL -> move(notOverdue(hold), Status.VOIDED);
+			case AUTHORIZED, AWAITING_APPROVAL -> move(caller.name(), notOverdue(hold), Status.VOIDED);
 			case VOIDED -> hold;
 			default -> throw alreadyIn(hold.status());
 		};
@@ -260,16 +300,19 @@ public class HoldService {
 	public Hold undo(Caller caller, UUID id) {
 		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
-			case AWAITING_APPROVAL, AUTHORIZED, CAPTURE_PENDING -> move(hold, Status.VOIDED);
+			case AWAITING_APPROVAL, AUTHORIZED, CAPTURE_PENDING -> move(caller.name(), hold, Status.VOIDED);
 			case CAPTURED, REVERSAL_FAILED -> {
 				if (!connector.reversible()) {
 					throw new ResponseStatusException(HttpStatus.CONFLICT, "This is finished and cannot be taken back");
 				}
-				yield move(hold, Status.REVERSAL_PENDING);
+				yield move(caller.name(), hold, Status.REVERSAL_PENDING);
 			}
 			case CAPTURE_UNKNOWN -> {
 				// We cannot reverse what may not have happened, so finish() does it once we know.
-				jdbc.sql("update hold set undo_requested = true where id = ?").param(id).update();
+				if (!hold.undoRequested()) {
+					jdbc.sql("update hold set undo_requested = true where id = ?").param(id).update();
+					history.add(hold.budgetId(), caller.name(), "UNDO_REQUESTED", hold, hold.amount(), null);
+				}
 				yield lock(id);
 			}
 			default -> hold;
@@ -281,7 +324,7 @@ public class HoldService {
 		Hold hold = lock(id);
 		// Check the time again: the hold may have been approved, and given more time, since it was listed.
 		if ((hold.status() == Status.AUTHORIZED || hold.status() == Status.AWAITING_APPROVAL) && overdue(hold)) {
-			move(hold, Status.EXPIRED);
+			move(null, hold, Status.EXPIRED);
 		}
 	}
 
@@ -293,8 +336,8 @@ public class HoldService {
 	public Optional<Hold> start(UUID id) {
 		Hold hold = lock(id);
 		return switch (hold.status()) {
-			case CAPTURE_PENDING -> Optional.of(move(hold, Status.CAPTURE_UNKNOWN));
-			case REVERSAL_PENDING -> Optional.of(move(hold, Status.REVERSAL_UNKNOWN));
+			case CAPTURE_PENDING -> Optional.of(move(null, hold, Status.CAPTURE_UNKNOWN));
+			case REVERSAL_PENDING -> Optional.of(move(null, hold, Status.REVERSAL_UNKNOWN));
 			default -> Optional.empty();
 		};
 	}
@@ -304,13 +347,13 @@ public class HoldService {
 	public void finish(UUID id, boolean done) {
 		Hold hold = lock(id);
 		if (hold.status() == Status.CAPTURE_UNKNOWN) {
-			Hold settled = move(hold, done ? Status.CAPTURED : Status.FAILED);
+			Hold settled = move(null, hold, done ? Status.CAPTURED : Status.FAILED);
 			if (done && hold.undoRequested() && connector.reversible()) {
-				move(settled, Status.REVERSAL_PENDING);
+				move(null, settled, Status.REVERSAL_PENDING);
 			}
 		}
 		else if (hold.status() == Status.REVERSAL_UNKNOWN) {
-			move(hold, done ? Status.REVERSED : Status.REVERSAL_FAILED);
+			move(null, hold, done ? Status.REVERSED : Status.REVERSAL_FAILED);
 		}
 	}
 
@@ -319,7 +362,7 @@ public class HoldService {
 	public void failLate(UUID id) {
 		Hold hold = lock(id);
 		if (hold.status() == Status.CAPTURED || hold.status() == Status.REVERSAL_FAILED) {
-			move(hold, Status.FAILED);
+			move(null, hold, Status.FAILED);
 		}
 	}
 
@@ -354,10 +397,11 @@ public class HoldService {
 				+ "where id = ?")
 			.params(caller.name(), notOverdue(hold).id())
 			.update();
-		return move(hold, decision);
+		return move(caller.name(), hold, decision);
 	}
 
-	private Hold move(Hold hold, Status to) {
+	/** The actor is null when AgentHold does it by itself. */
+	private Hold move(String actor, Hold hold, Status to) {
 		Hold moved = jdbc.sql("update hold set status = ?, updated_at = now() where id = ? returning *")
 			.params(to.name(), hold.id())
 			.query(Hold.class)
@@ -371,6 +415,11 @@ public class HoldService {
 				.param("id", hold.budgetId())
 				.update();
 			record(hold.budgetId(), hold.id(), from, to.account, hold.amount());
+		}
+		// UNKNOWN only means that the provider is being called, so it is not something that happened.
+		if (to != Status.CAPTURE_UNKNOWN && to != Status.REVERSAL_UNKNOWN) {
+			history.add(hold.budgetId(), actor, to == Status.AUTHORIZED ? "APPROVED" : to.name(), hold, hold.amount(),
+					null);
 		}
 		if (to == Status.CAPTURE_PENDING || to == Status.REVERSAL_PENDING) {
 			jdbc.sql("insert into outbox (hold_id, traceparent) values (?, ?)")
@@ -427,7 +476,7 @@ public class HoldService {
 			.params(request.budgetId(), idempotencyKey)
 			.query(Hold.class)
 			.single();
-		if (!hold.request().equals(request) || !hold.agentId().equals(caller.name())) {
+		if (!request.sameAs(hold) || !hold.agentId().equals(caller.name())) {
 			throw keyReused();
 		}
 		return hold;

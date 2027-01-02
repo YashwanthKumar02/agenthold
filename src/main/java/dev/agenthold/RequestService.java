@@ -4,15 +4,20 @@ import java.util.List;
 import java.util.UUID;
 
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
 
 /** What takes more than one transaction: asking the provider before a hold is made, and undoing a whole task. */
 @Service
 @Validated
 public class RequestService {
+
+	private static final Logger log = LoggerFactory.getLogger(RequestService.class);
 
 	private final HoldService holds;
 
@@ -26,6 +31,25 @@ public class RequestService {
 	public Hold request(Caller caller, String idempotencyKey, @Valid HoldRequest request) {
 		connector.check(caller, request, holds.budget(caller, request.budgetId()).currency());
 		return holds.authorize(caller, idempotencyKey, request);
+	}
+
+	/**
+	 * What helps a person decide. Unavailable means the provider did not answer, which is not the same as having no
+	 * payment to show.
+	 */
+	record Context(Connector.Payment payment, boolean paymentUnavailable, List<Hold> earlier) {
+	}
+
+	Context context(Caller caller, UUID id) {
+		Hold hold = holds.hold(caller, id);
+		List<Hold> earlier = holds.earlier(hold);
+		try {
+			return new Context(connector.payment(hold).orElse(null), false, earlier);
+		}
+		catch (RestClientException e) {
+			log.warn("Could not load the payment for hold {}", id, e);
+			return new Context(null, true, earlier);
+		}
 	}
 
 	/**

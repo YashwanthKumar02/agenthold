@@ -32,6 +32,14 @@ public record Rule(@Size(max = 200) @Pattern(regexp = ".*\\S.*") String agent,
 
 	}
 
+	/** For the history, where people read it. */
+	String text(String currency) {
+		return "%s: %s, %s at once, %s in 24 hours".formatted(agent == null ? "any agent" : agent,
+				action == null ? "any action" : action,
+				maxAmount == null ? "no limit" : "at most " + Money.text(maxAmount, currency),
+				dailyLimit == null ? "no limit" : "at most " + Money.text(dailyLimit, currency));
+	}
+
 	boolean matches(String agentId, String requested) {
 		return (agent == null || agent.equals(agentId)) && (action == null || action.equals(requested));
 	}

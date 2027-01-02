@@ -72,7 +72,15 @@ class FakeStripe {
 	FakeStripe() throws IOException {
 		HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
 		server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-		server.createContext("/v1/payment_intents/pi_inr", e -> reply(e, 200, "{\"currency\":\"inr\",\"amount_received\":900}"));
+		server.createContext("/v1/payment_intents/pi_inr", e -> {
+			// As in Stripe, the charge is only an id unless it is asked for.
+			String query = e.getRequestURI().getQuery();
+			boolean details = "expand[]=latest_charge".equals(query);
+			String charge = details ? "{\"id\":\"ch_1\",\"amount_refunded\":250}" : "\"ch_1\"";
+			reply(e, details && fault == Fault.DOWN ? 500 : 200, """
+					{"currency":"inr","amount_received":900,"created":1767225600,"description":"Order 91",\
+					"latest_charge":%s}""".formatted(charge));
+		});
 		server.createContext("/v1/payment_intents/pi_usd", e -> reply(e, 200, "{\"currency\":\"usd\",\"amount_received\":900}"));
 		server.createContext("/v1/payment_intents/", e -> reply(e, 404, "{}"));
 		server.createContext("/v1/refunds", this::refunds);
