@@ -37,12 +37,19 @@ curl -sf --retry 90 --retry-delay 1 --retry-all-errors http://localhost:8081/act
 run="demo-$(date +%s)"
 agent=$(token demo-setup dev-only-setup-secret)
 budget=$(api POST /api/budgets \
-  -d '{"name":"Customer refunds","currency":"INR","amount":1000000,"approvalAbove":100000}' | field id)
+  -d '{"name":"Customer refunds","currency":"INR","amount":1000000,"approvalAbove":100000,
+       "rules":[{"agent":"service-account-support-agent","action":"refund","maxAmount":500000,"dailyLimit":800000}]}' | field id)
 
 agent=$(token support-agent dev-only-agent-secret)
 small=$(refund order-1041 45000)
 settle "$small"
 echo "Agent: refunded INR 450.00 on order-1041. It was under the limit, so nobody had to approve it."
+
+refused=$(refund order-1043 600000 2>/dev/null || true)
+case $refused in
+  *"at most 500000 at once"*) echo "Agent: INR 6,000.00 on order-1043 was refused. The budget's rules allow INR 5,000.00 at once." ;;
+  *) echo "Agent: expected the rules to refuse the refund, but got $refused" >&2; exit 1 ;;
+esac
 
 large=$(refund order-1042 250000)
 [ "$(status "$large")" = AWAITING_APPROVAL ] || { echo "Agent: the large refund did not wait for a person" >&2; exit 1; }

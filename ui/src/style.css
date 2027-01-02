@@ -167,3 +167,55 @@ select {
   background: var(--card);
   color: var(--ink);
 }
+.manage {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  margin-top: 1rem;
+}
+.manage .rules {
+  display: block;
+  margin-top: 1rem;
+}
+.manage .actions {
+  flex-wrap: wrap;
+}
+fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 0.75rem 0 1rem;
+}
+legend {
+  padding-right: 0.5rem;
+  font-weight: 600;
+}
+.manage [role='status']:not(:empty) {
+  margin: 1rem 0 0;
+}
+.blocked {
+  max-height: 14rem;
+  overflow-y: auto;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+.blocked li {
+  padding: 0.25rem 0;
+}
+.close {
+  margin-top: 1.5rem;
+}
+div.close p {
+  margin-bottom: 0.75rem;
+}
+/* Stays in view when the table scrolls sideways on a phone. */
+.manager {
+  position: sticky;
+  right: 0;
+  padding-right: 0;
+  background: var(--page);
+}

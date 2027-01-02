@@ -1,7 +1,10 @@
 package dev.agenthold;
 
 import java.time.OffsetDateTime;
+import java.util.Arrays;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 public record Hold(UUID id, String tenantId, UUID budgetId, String taskId, String agentId, String action,
 		String target, long amount, Status status, boolean undoRequested, String decidedBy, OffsetDateTime decidedAt,
@@ -18,6 +21,11 @@ public record Hold(UUID id, String tenantId, UUID budgetId, String taskId, Strin
 		CAPTURE_PENDING("HELD"), CAPTURE_UNKNOWN("HELD"), CAPTURED("SPENT"), FAILED("AVAILABLE"),
 
 		REVERSAL_PENDING("SPENT"), REVERSAL_UNKNOWN("SPENT"), REVERSED("AVAILABLE"), REVERSAL_FAILED("SPENT");
+
+		/** The money is back in the budget. */
+		static final Set<Status> RELEASED = Arrays.stream(values())
+			.filter(status -> status.account.equals("AVAILABLE"))
+			.collect(Collectors.toUnmodifiableSet());
 
 		final String account;
 
