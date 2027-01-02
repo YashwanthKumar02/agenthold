@@ -2,6 +2,7 @@ package dev.agenthold;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 
 import java.io.IOException;
@@ -22,13 +23,15 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.web.client.RestClient;
 
 /** Refunds on a stand-in for Stripe. */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(properties = { "agenthold.provider=stripe", "stripe.api-key=sk_test_fake", "stripe.tenant=acme",
-		"stripe.webhook-secret=whsec_test" })
+		"stripe.webhook-secret=whsec_test", "agenthold.undo-window=0s" })
 @AutoConfigureMockMvc
 class StripeFlowTests {
 
@@ -71,6 +74,7 @@ class StripeFlowTests {
 	void setUp() {
 		stripe.fault = Fault.NONE;
 		stripe.pageSize = 100;
+		undoWindow(Duration.ZERO);
 		budget = holds.createBudget(BOT, "refunds", "INR", 1_000, Long.MAX_VALUE);
 	}
 
@@ -103,10 +107,7 @@ class StripeFlowTests {
 
 	@Test
 	void refundThatNeverRanIsSentAgainWithTheSameKey() {
-		stripe.fault = Fault.DOWN;
-		UUID id = capture();
-		awaitStatus(id, Status.CAPTURE_UNKNOWN);
-		stripe.fault = Fault.NONE;
+		UUID id = captureDuringAnOutage();
 
 		makeOlder(id, "15 seconds");
 		reconciler.resolveUnknown();
@@ -120,10 +121,7 @@ class StripeFlowTests {
 
 	@Test
 	void refundIsNotSentAgainOnceStripeMayHaveForgottenTheKey() {
-		stripe.fault = Fault.DOWN;
-		UUID id = capture();
-		awaitStatus(id, Status.CAPTURE_UNKNOWN);
-		stripe.fault = Fault.NONE;
+		UUID id = captureDuringAnOutage();
 
 		makeOlder(id, "1 day");
 		reconciler.resolveUnknown();
@@ -161,12 +159,41 @@ class StripeFlowTests {
 	}
 
 	@Test
-	void undoingAFinishedRefundSaysItCannotBeDone() {
-		UUID id = capture();
-		awaitStatus(id, Status.CAPTURED);
-		holds.undo(BOT, id);
-		awaitStatus(id, Status.REVERSAL_FAILED);
+	void refundWaitsForTheUndoWindowAndCanBeStoppedInIt() {
+		undoWindow(Duration.ofSeconds(4));
+		UUID stopped = capture();
+		UUID kept = capture();
+		await().during(Duration.ofSeconds(2)).until(() -> holds.hold(BOT, kept).status() == Status.CAPTURE_PENDING);
+
+		assertThat(holds.undo(BOT, stopped).status()).isEqualTo(Status.VOIDED);
+		awaitStatus(kept, Status.CAPTURED);
+		await().during(Duration.ofSeconds(2)).until(() -> refundsOf(stopped).isEmpty());
 		assertSpent(400);
+	}
+
+	@Test
+	void finishedRefundCannotBeUndoneButTheRestOfItsTaskIs() {
+		String task = "task-" + UUID.randomUUID();
+		UUID finished = request(task);
+		holds.capture(BOT, finished);
+		awaitStatus(finished, Status.CAPTURED);
+		UUID open = request(task);
+
+		assertThatThrownBy(() -> holds.undo(BOT, finished)).hasMessageContaining("cannot be taken back");
+		assertThat(requests.undoTask(BOT, task)).extracting(Hold::id, Hold::status)
+			.containsExactly(tuple(open, Status.VOIDED), tuple(finished, Status.CAPTURED));
+		assertSpent(400);
+	}
+
+	@Test
+	void undoAskedForWhileTheResultIsUnknownStopsTheRetry() {
+		UUID id = captureDuringAnOutage();
+
+		holds.undo(BOT, id);
+		makeOlder(id, "3 minutes");
+		reconciler.resolveUnknown();
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.FAILED);
+		assertThat(refundsOf(id)).isEmpty();
 	}
 
 	@Test
@@ -209,11 +236,29 @@ class StripeFlowTests {
 	}
 
 	private UUID capture() {
-		UUID id = requests
-			.request(BOT, UUID.randomUUID().toString(), new HoldRequest(budget.id(), null, "refund", "pi_inr", 400))
-			.id();
+		UUID id = request(null);
 		holds.capture(BOT, id);
 		return id;
+	}
+
+	/** UNKNOWN is set before the call, so also wait until the call was made. */
+	private UUID captureDuringAnOutage() {
+		stripe.fault = Fault.DOWN;
+		UUID id = capture();
+		await().until(() -> stripe.lost.contains(id.toString()));
+		stripe.fault = Fault.NONE;
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.CAPTURE_UNKNOWN);
+		return id;
+	}
+
+	private UUID request(String task) {
+		return requests
+			.request(BOT, UUID.randomUUID().toString(), new HoldRequest(budget.id(), task, "refund", "pi_inr", 400))
+			.id();
+	}
+
+	private void undoWindow(Duration window) {
+		ReflectionTestUtils.setField(AopTestUtils.<HoldService>getTargetObject(holds), "undoWindow", window);
 	}
 
 	private int message(String type, UUID hold, String secret, Instant sent) {

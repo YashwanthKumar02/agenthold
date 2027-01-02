@@ -5,7 +5,7 @@ import java.util.UUID;
 
 public record Hold(UUID id, String tenantId, UUID budgetId, String taskId, String agentId, String action,
 		String target, long amount, Status status, boolean undoRequested, String decidedBy, OffsetDateTime decidedAt,
-		OffsetDateTime createdAt, OffsetDateTime expiresAt) {
+		OffsetDateTime createdAt, OffsetDateTime expiresAt, OffsetDateTime runAt) {
 
 	/** Each status says which account the hold's money sits in while the hold is in it. */
 	public enum Status {

@@ -39,12 +39,15 @@ function App() {
     try {
       const me = await json('/api/me')
       const approver = me.roles.includes('approver')
-      const [budgets, holds, mismatches] = await Promise.all([
+      const [budgets, holds, queued, mismatches] = await Promise.all([
         json('/api/budgets'),
         approver ? json('/api/holds?status=AWAITING_APPROVAL') : [],
+        approver ? json('/api/holds?status=CAPTURE_PENDING') : [],
         approver ? json('/api/mismatches') : [],
       ])
-      setData({ me, approver, budgets, holds, mismatches })
+      // Only the ones still in their undo window.
+      const stoppable = queued.filter((hold) => new Date(hold.runAt) > new Date())
+      setData({ me, approver, budgets, holds, stoppable, mismatches })
       setError('')
     } catch (e) {
       setError(`Could not refresh: ${e.message}`)
@@ -150,6 +153,35 @@ function App() {
             )
           })}
         </ul>
+        {data?.stoppable.length > 0 && (
+          <section>
+            <h1>About to run</h1>
+            <p>These cannot be taken back once they run.</p>
+            <ul className="holds">
+              {data.stoppable.map((hold) => {
+                const budget = data.budgets.find((b) => b.id === hold.budgetId)
+                return (
+                  <li key={hold.id}>
+                    <p className="amount">{budget ? money(hold.amount, budget.currency) : hold.amount}</p>
+                    <div className="what">
+                      <h2>
+                        {hold.action} on {hold.target}
+                      </h2>
+                      <p>
+                        {hold.agentId} started this. It runs at {new Date(hold.runAt).toLocaleTimeString()}.
+                      </p>
+                    </div>
+                    <div className="actions">
+                      <button disabled={busy !== null} onClick={() => decide(hold, 'undo', 'Stopped')}>
+                        Stop
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
         {data?.mismatches.length > 0 && (
           <section>
             <h1>Records that do not match the provider</h1>

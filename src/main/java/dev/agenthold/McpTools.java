@@ -46,21 +46,21 @@ class McpTools {
 	}
 
 	@McpTool(name = "capture_hold", description = """
-			Carry out an AUTHORIZED hold. It runs in the background: use get_hold until the status is CAPTURED \
+			Carry out an AUTHORIZED hold. It runs in the background, not before runAt, and undo_hold can stop it \
+			until then: use get_hold until the status is CAPTURED \
 			or FAILED. CAPTURE_UNKNOWN means the result is still being checked, so do not request it again.""")
 	Hold captureHold(@McpToolParam(description = "Hold id") UUID holdId) {
 		return holds.capture(Caller.current(), holdId);
 	}
 
-	@McpTool(name = "undo_hold", description = "Release a hold, or reverse it if it was already carried out")
+	@McpTool(name = "undo_hold", description = "Release a hold, stop it before runAt, or reverse it if the provider allows that")
 	Hold undoHold(@McpToolParam(description = "Hold id") UUID holdId) {
 		return holds.undo(Caller.current(), holdId);
 	}
 
-	@McpTool(name = "undo_task", description = "Undo every hold in a task, newest first. Safe to call again")
+	@McpTool(name = "undo_task", description = "Undo every hold in a task, newest first. Any that stay CAPTURED could not be undone. Safe to call again")
 	List<Hold> undoTask(@McpToolParam(description = "Task id") String taskId) {
-		Caller caller = Caller.current();
-		return holds.taskHolds(caller, taskId).stream().map(id -> holds.undo(caller, id)).toList();
+		return requests.undoTask(Caller.current(), taskId);
 	}
 
 }

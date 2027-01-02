@@ -120,12 +120,10 @@ class ApiController {
 		return holds.undo(Caller.current(), id);
 	}
 
-	/** One transaction per hold: if this stops halfway, calling it again finishes the job. */
 	@PostMapping("/tasks/{taskId}/undo")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	List<Hold> undoTask(@PathVariable String taskId) {
-		Caller caller = Caller.current();
-		return holds.taskHolds(caller, taskId).stream().map(id -> holds.undo(caller, id)).toList();
+		return requests.undoTask(Caller.current(), taskId);
 	}
 
 	@GetMapping("/mismatches")
