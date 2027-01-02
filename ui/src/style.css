@@ -212,3 +212,10 @@ legend {
 div.close p {
   margin-bottom: 0.75rem;
 }
+/* Stays in view when the table scrolls sideways on a phone. */
+.manager {
+  position: sticky;
+  right: 0;
+  padding-right: 0;
+  background: var(--page);
+}

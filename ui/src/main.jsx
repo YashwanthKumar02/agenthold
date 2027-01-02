@@ -203,7 +203,7 @@ function App() {
                           <td key={i}>{money(amount, b.currency)}</td>
                         ))}
                         {admin && (
-                          <td>
+                          <td className="manager">
                             {b.closed ? (
                               'Closed'
                             ) : (
