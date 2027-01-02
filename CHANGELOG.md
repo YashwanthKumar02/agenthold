@@ -2,7 +2,9 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.3.0 - 2027-01-02
+
+The first tagged release.
 
 ### Added
 - One command starts a complete demo: `docker compose -f demo.yaml up --build`.
