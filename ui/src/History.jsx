@@ -22,7 +22,7 @@ const EVENT = {
   BUDGET_CLOSED: 'closed the budget',
 }
 
-export function History({ budgets }) {
+export function History({ budgets, changes }) {
   const [text, setText] = useState('')
   const [query, setQuery] = useState('')
   const [entries, setEntries] = useState(null)
@@ -46,7 +46,7 @@ export function History({ budgets }) {
     return () => {
       current = false
     }
-  }, [q])
+  }, [q, changes])
 
   async function older() {
     try {

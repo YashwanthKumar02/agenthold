@@ -75,8 +75,9 @@ class FakeStripe {
 		server.createContext("/v1/payment_intents/pi_inr", e -> {
 			// As in Stripe, the charge is only an id unless it is asked for.
 			String query = e.getRequestURI().getQuery();
-			String charge = "expand[]=latest_charge".equals(query) ? "{\"id\":\"ch_1\",\"amount_refunded\":250}" : "\"ch_1\"";
-			reply(e, fault == Fault.DOWN ? 500 : 200, """
+			boolean details = "expand[]=latest_charge".equals(query);
+			String charge = details ? "{\"id\":\"ch_1\",\"amount_refunded\":250}" : "\"ch_1\"";
+			reply(e, details && fault == Fault.DOWN ? 500 : 200, """
 					{"currency":"inr","amount_received":900,"created":1767225600,"description":"Order 91",\
 					"latest_charge":%s}""".formatted(charge));
 		});

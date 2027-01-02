@@ -9,13 +9,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import dev.agenthold.Hold.Status;
 import dev.agenthold.Rule.Refusal;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.databind.json.JsonMapper;
 
 /** Callers check that the budget belongs to the caller's tenant. */
 @Service
@@ -41,12 +41,9 @@ class RuleService {
 
 	private final History history;
 
-	private final JsonMapper json;
-
-	RuleService(JdbcClient jdbc, History history, JsonMapper json) {
+	RuleService(JdbcClient jdbc, History history) {
 		this.jdbc = jdbc;
 		this.history = history;
-		this.json = json;
 	}
 
 	List<Rule> rules(UUID budgetId) {
@@ -59,14 +56,18 @@ class RuleService {
 	@Transactional
 	void replace(Caller caller, UUID budgetId, List<Rule> rules) {
 		// Takes turns with requests and with other admins, so nobody ever sees half of a change.
-		jdbc.sql("select id from budget where id = ? for no key update").param(budgetId).query(UUID.class).single();
+		String currency = jdbc.sql("select currency from budget where id = ? for no key update")
+			.param(budgetId)
+			.query(String.class)
+			.single();
 		jdbc.sql("delete from budget_rule where budget_id = ?").param(budgetId).update();
 		for (Rule rule : rules) {
 			jdbc.sql("insert into budget_rule (budget_id, agent, action, max_amount, daily_limit) values (?, ?, ?, ?, ?)")
 				.params(budgetId, rule.agent(), rule.action(), rule.maxAmount(), rule.dailyLimit())
 				.update();
 		}
-		history.add(budgetId, caller.name(), "RULES_CHANGED", null, null, json.writeValueAsString(rules));
+		history.add(budgetId, caller.name(), "RULES_CHANGED", null, null, rules.isEmpty() ? "No agent can use it"
+				: rules.stream().map(rule -> rule.text(currency)).collect(Collectors.joining("; ")));
 	}
 
 	/** Call while the budget row is locked and the hold is stored. Otherwise two requests could share one limit. */

@@ -42,7 +42,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(null)
   const [managed, setManaged] = useState(null)
-  // Goes up with each decision, so that the history shows it.
+  // Goes up with each change made here, so that the history shows it.
   const [changes, setChanges] = useState(0)
 
   const load = useCallback(async () => {
@@ -70,6 +70,11 @@ function App() {
     return () => clearInterval(timer)
   }, [load])
 
+  async function changed() {
+    await load()
+    setChanges((n) => n + 1)
+  }
+
   async function decide(hold, decision, label) {
     setBusy(hold.id)
     setNotice('')
@@ -79,8 +84,7 @@ function App() {
     } catch (e) {
       setNotice(`Not saved: ${e.message}`)
     }
-    await load()
-    setChanges((n) => n + 1)
+    await changed()
     setBusy(null)
   }
 
@@ -103,7 +107,7 @@ function App() {
     } catch (e) {
       setNotice(`Budget not created: ${e.message}`)
     }
-    await load()
+    await changed()
   }
 
   async function signOut() {
@@ -266,7 +270,7 @@ function App() {
                 </table>
               </div>
             )}
-            {managedBudget && <ManageBudget key={managed} budget={managedBudget} onChange={load} />}
+            {managedBudget && <ManageBudget key={managed} budget={managedBudget} onChange={changed} />}
             {admin && (
               <form onSubmit={createBudget}>
                 <h2>New budget</h2>
@@ -295,7 +299,7 @@ function App() {
             )}
           </section>
         )}
-        {(data?.approver || admin) && <History key={`history-${changes}`} budgets={data.budgets} />}
+        {(data?.approver || admin) && <History budgets={data.budgets} changes={changes} />}
       </main>
     </>
   )

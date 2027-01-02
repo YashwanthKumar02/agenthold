@@ -14,6 +14,9 @@ Versions follow [Semantic Versioning](https://semver.org).
 - Outside development, `AGENTHOLD_HISTORY_KEY` must be set, or AgentHold does not start.
 - A restricted Stripe key also needs to read Charges, to show approvers what is already refunded.
 
+### Fixed
+- The page no longer says "Nothing is saved yet" after rules are saved.
+
 ## 0.4.0 - 2027-01-02
 
 ### Added

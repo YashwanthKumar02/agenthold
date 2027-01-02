@@ -71,6 +71,8 @@ export function ManageBudget({ budget, onChange }) {
         return ''
       }
       await api(`${path}/rules`, 'PUT', { rules: rules() })
+      setTrial(null)
+      await onChange()
       return rows.length ? 'Rules saved. They apply to new requests.' : 'Rules saved. No agent can use this budget now.'
     })
   }

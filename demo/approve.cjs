@@ -44,6 +44,8 @@ const check = (ok, what) => {
     await page.waitForSelector('text=would have allowed all 2 past requests')
     await page.click('text=Save rules')
     await page.waitForSelector('text=Rules saved')
+    check((await page.locator('text=Nothing is saved yet').count()) === 0, 'no leftover trial after saving')
+    await page.waitForSelector('.history >> text=refund, at most INR 5,000.00 at once, at most INR 8,000.00 in 24 hours >> nth=1')
     check(errors.length === 0, `no errors on the page ${errors}`)
   } finally {
     await page.screenshot({ path: 'approved.png', fullPage: true })

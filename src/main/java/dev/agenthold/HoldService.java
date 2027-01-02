@@ -61,8 +61,8 @@ public class HoldService {
 			.query(UUID.class)
 			.single();
 		record(id, null, "FUNDING", "AVAILABLE", amount);
-		history.add(id, caller.name(), "BUDGET_CREATED", null, amount, "%s, approval above %s".formatted(name,
-				Money.text(approvalAbove, currency)));
+		history.add(id, caller.name(), "BUDGET_CREATED", null, amount,
+				"Approval above " + Money.text(approvalAbove, currency));
 		rules.replace(caller, id, allowed);
 		return findBudget(caller.tenantId(), id);
 	}
