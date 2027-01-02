@@ -21,6 +21,8 @@ import org.springframework.web.server.ResponseStatusException;
 @SpringBootTest(properties = "provider.url=http://localhost:1")
 class HoldServiceTests {
 
+	static final List<Rule> ANYONE = List.of(new Rule(null, null, null, null));
+
 	static final Caller BOT = new Caller("acme", "bot", false);
 
 	@Autowired
@@ -34,7 +36,7 @@ class HoldServiceTests {
 
 	@Test
 	void parallelAuthorizationsNeverOverspend() throws Exception {
-		Budget budget = holds.createBudget(BOT, "race", "INR", 10_000, Long.MAX_VALUE);
+		Budget budget = holds.createBudget(BOT, "race", "INR", 10_000, Long.MAX_VALUE, ANYONE);
 
 		List<Object> results = inParallel(1_000, i -> authorize(budget, "key-" + i, 100));
 
@@ -47,7 +49,7 @@ class HoldServiceTests {
 
 	@Test
 	void parallelRetriesWithOneKeyCreateOneHold() throws Exception {
-		Budget budget = holds.createBudget(BOT, "retries", "INR", 10_000, Long.MAX_VALUE);
+		Budget budget = holds.createBudget(BOT, "retries", "INR", 10_000, Long.MAX_VALUE, ANYONE);
 
 		List<Object> results = inParallel(50, i -> authorize(budget, "same-key", 100));
 
@@ -58,7 +60,7 @@ class HoldServiceTests {
 
 	@Test
 	void captureAndVoidRacingSettleTheHoldOnce() throws Exception {
-		Budget budget = holds.createBudget(BOT, "settle", "INR", 1_000, Long.MAX_VALUE);
+		Budget budget = holds.createBudget(BOT, "settle", "INR", 1_000, Long.MAX_VALUE, ANYONE);
 		UUID id = authorize(budget, "k", 400).id();
 
 		inParallel(50, i -> i % 2 == 0 ? holds.capture(BOT, id) : holds.voidHold(BOT, id));
@@ -74,7 +76,7 @@ class HoldServiceTests {
 
 	@Test
 	void reusingAKeyForADifferentRequestIsRejected() {
-		Budget budget = holds.createBudget(BOT, "mismatch", "INR", 1_000, Long.MAX_VALUE);
+		Budget budget = holds.createBudget(BOT, "mismatch", "INR", 1_000, Long.MAX_VALUE, ANYONE);
 		authorize(budget, "k", 100);
 
 		assertThatThrownBy(() -> authorize(budget, "k", 200)).isInstanceOf(ResponseStatusException.class)
@@ -84,7 +86,7 @@ class HoldServiceTests {
 
 	@Test
 	void overdueHoldCannotBeCapturedAndItsMoneyComesBack() {
-		Budget budget = holds.createBudget(BOT, "expiry", "INR", 1_000, Long.MAX_VALUE);
+		Budget budget = holds.createBudget(BOT, "expiry", "INR", 1_000, Long.MAX_VALUE, ANYONE);
 		UUID id = authorize(budget, "k", 400).id();
 		jdbc.sql("update hold set expires_at = now() - interval '1 second' where id = ?").param(id).update();
 

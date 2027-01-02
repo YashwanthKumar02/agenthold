@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Added
+- Rules for each budget: which agents can use it, for which actions, and how much at once and in 24 hours.
+- Try rules on past requests before saving them, to see what they would have blocked.
+- Top up and close budgets.
+
+### Changed
+- `POST /api/budgets` needs `rules`. An empty list lets no agent in. Budgets made before this version stay open to
+  every agent in their tenant.
+- Agents see only the open budgets they can use.
+
 ## 0.3.0 - 2027-01-02
 
 The first tagged release.

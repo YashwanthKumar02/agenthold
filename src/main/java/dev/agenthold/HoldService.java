@@ -33,40 +33,107 @@ public class HoldService {
 
 	private final Connector connector;
 
+	private final RuleService rules;
+
 	private final Duration undoWindow;
 
-	HoldService(JdbcClient jdbc, Tracer tracer, Connector connector,
+	HoldService(JdbcClient jdbc, Tracer tracer, Connector connector, RuleService rules,
 			@Value("${agenthold.undo-window}") Duration undoWindow) {
 		this.jdbc = jdbc;
 		this.tracer = tracer;
 		this.connector = connector;
+		this.rules = rules;
 		this.undoWindow = undoWindow;
 	}
 
 	@Transactional
-	public Budget createBudget(Caller caller, String name, String currency, long amount, long approvalAbove) {
+	public Budget createBudget(Caller caller, String name, String currency, long amount, long approvalAbove,
+			List<Rule> allowed) {
 		UUID id = jdbc.sql("insert into budget (tenant_id, name, currency, available, approval_above) "
 				+ "values (?, ?, ?, ?, ?) returning id")
 			.params(caller.tenantId(), name, currency, amount, approvalAbove)
 			.query(UUID.class)
 			.single();
 		record(id, null, "FUNDING", "AVAILABLE", amount);
-		return budget(caller, id);
+		rules.replace(id, allowed);
+		return findBudget(caller.tenantId(), id);
 	}
 
+	@Transactional
+	public Budget topUp(Caller caller, UUID id, @NotBlank @Size(max = 200) String idempotencyKey, long amount) {
+		// Locked first, so a retry sent at the same moment waits here and then finds the entry.
+		Budget budget = jdbc.sql("select * from budget where id = ? and tenant_id = ? for update")
+			.params(id, caller.tenantId())
+			.query(Budget.class)
+			.optional()
+			.orElseThrow(HoldService::noBudget);
+		var earlier = jdbc.sql("select amount from ledger_entry where budget_id = ? and idempotency_key = ?")
+			.params(id, idempotencyKey)
+			.query(Long.class)
+			.optional();
+		if (earlier.isPresent()) {
+			if (earlier.get() != amount) {
+				throw keyReused();
+			}
+			return budget;
+		}
+		if (budget.closed()) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, "Budget is closed");
+		}
+		jdbc.sql("update budget set available = available + ? where id = ?").params(amount, id).update();
+		jdbc.sql("insert into ledger_entry (budget_id, debit_account, credit_account, amount, idempotency_key) "
+				+ "values (?, 'FUNDING', 'AVAILABLE', ?, ?)")
+			.params(id, amount, idempotencyKey)
+			.update();
+		return findBudget(caller.tenantId(), id);
+	}
+
+	/** Stops new requests. Holds that already exist can still finish. */
+	@Transactional
+	public Budget closeBudget(Caller caller, UUID id) {
+		jdbc.sql("update budget set closed = true where id = ? and tenant_id = ?")
+			.params(id, caller.tenantId())
+			.update();
+		return findBudget(caller.tenantId(), id);
+	}
+
+	/** An agent sees only the open budgets that a rule lets it use. */
 	public List<Budget> budgets(Caller caller) {
-		return jdbc.sql("select * from budget where tenant_id = ? order by name limit 200")
-			.param(caller.tenantId())
+		return jdbc.sql("""
+				select * from budget b where tenant_id = :tenant and (:all or not closed and exists (
+				    select 1 from budget_rule where budget_id = b.id and (agent is null or agent = :name)))
+				order by closed, name limit 200""")
+			.param("tenant", caller.tenantId())
+			.param("all", caller.seesWholeTenant())
+			.param("name", caller.name())
 			.query(Budget.class)
 			.list();
 	}
 
 	public Budget budget(Caller caller, UUID id) {
+		Budget budget = findBudget(caller.tenantId(), id);
+		if (!caller.seesWholeTenant()
+				&& rules.rules(id).stream().noneMatch(r -> r.agent() == null || r.agent().equals(caller.name()))) {
+			throw noBudget();
+		}
+		return budget;
+	}
+
+	private Budget findBudget(String tenantId, UUID id) {
 		return jdbc.sql("select * from budget where id = ? and tenant_id = ?")
-			.params(id, caller.tenantId())
+			.params(id, tenantId)
 			.query(Budget.class)
 			.optional()
-			.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Budget not found"));
+			.orElseThrow(HoldService::noBudget);
+	}
+
+	private static ResponseStatusException noBudget() {
+		return new ResponseStatusException(HttpStatus.NOT_FOUND, "Budget not found");
+	}
+
+	private static ResponseStatusException keyReused() {
+		return new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
+				"Idempotency-Key was already used for a different request");
 	}
 
 	public Hold hold(Caller caller, UUID id) {
@@ -128,14 +195,20 @@ public class HoldService {
 		// Check and reserve in one statement: a separate read would let two agents spend the same money.
 		int reserved = jdbc
 			.sql("update budget set available = available - :amount, held = held + :amount "
-					+ "where id = :id and available >= :amount")
+					+ "where id = :id and available >= :amount and not closed")
 			.param("amount", request.amount())
 			.param("id", request.budgetId())
 			.update();
 		if (reserved == 0) {
 			// Rolls back the hold too, so the same key can be retried once budget frees up.
-			throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient budget");
+			throw new ResponseStatusException(HttpStatus.CONFLICT,
+					findBudget(caller.tenantId(), request.budgetId()).closed() ? "Budget is closed"
+							: "Insufficient budget");
 		}
+		// After the update above, because it locks the budget and so makes other requests wait.
+		rules.refusal(inserted.get()).ifPresent(refusal -> {
+			throw new ResponseStatusException(HttpStatus.FORBIDDEN, refusal.message());
+		});
 		record(request.budgetId(), inserted.get().id(), "AVAILABLE", "HELD", request.amount());
 		return inserted.get();
 	}
@@ -254,6 +327,14 @@ public class HoldService {
 		return jdbc.sql("select * from hold where id = ?").param(id).query(Hold.class).optional();
 	}
 
+	/** Names to choose from when writing a rule. */
+	List<String> agents(Caller caller) {
+		return jdbc.sql("select distinct agent_id from hold where tenant_id = ? order by agent_id limit 200")
+			.param(caller.tenantId())
+			.query(String.class)
+			.list();
+	}
+
 	List<UUID> overdueHolds() {
 		return jdbc.sql("select id from hold where status in ('AWAITING_APPROVAL', 'AUTHORIZED') and expires_at <= now() "
 				+ "order by expires_at limit 500")
@@ -347,8 +428,7 @@ public class HoldService {
 			.query(Hold.class)
 			.single();
 		if (!hold.request().equals(request) || !hold.agentId().equals(caller.name())) {
-			throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
-					"Idempotency-Key was already used for a different request");
+			throw keyReused();
 		}
 		return hold;
 	}

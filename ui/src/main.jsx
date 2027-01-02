@@ -1,31 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { api, json, minor, money } from './lib.js'
+import { ManageBudget } from './ManageBudget.jsx'
 import './style.css'
-
-async function api(path, method = 'GET', body) {
-  // Spring sets this cookie and expects it back as a header on every change.
-  const csrf = document.cookie.match(/XSRF-TOKEN=([^;]+)/)?.[1]
-  const response = await fetch(path, {
-    method,
-    headers: method === 'GET' ? {} : { 'X-XSRF-TOKEN': csrf ?? '', 'Content-Type': 'application/json' },
-    body: body && JSON.stringify(body),
-  })
-  if (response.status === 401) {
-    location.assign('/')
-    throw new Error('Signing in again')
-  }
-  if (!response.ok) {
-    const problem = await response.json().catch(() => ({}))
-    throw new Error(problem.detail ?? `The server answered ${response.status}`)
-  }
-  return response
-}
-
-const json = async (path) => (await api(path)).json()
-
-const currencyFormat = (currency) => new Intl.NumberFormat(undefined, { style: 'currency', currency })
-const minorUnitsIn = (currency) => 10 ** currencyFormat(currency).resolvedOptions().maximumFractionDigits
-const money = (minorUnits, currency) => currencyFormat(currency).format(minorUnits / minorUnitsIn(currency))
 
 const time = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -34,6 +11,7 @@ function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(null)
+  const [managed, setManaged] = useState(null)
 
   const load = useCallback(async () => {
     try {
@@ -77,17 +55,18 @@ function App() {
     event.preventDefault()
     const form = event.currentTarget
     const { name, currency, amount, approvalAbove } = Object.fromEntries(new FormData(form))
-    const minor = (value) => Math.round(Number(value) * minorUnitsIn(currency))
     setNotice('')
     try {
-      await api('/api/budgets', 'POST', {
+      const created = await api('/api/budgets', 'POST', {
         name,
         currency,
-        amount: minor(amount),
-        approvalAbove: minor(approvalAbove),
+        amount: minor(amount, currency),
+        approvalAbove: minor(approvalAbove, currency),
+        rules: [],
       })
       form.reset()
-      setNotice(`Created the ${name} budget.`)
+      setManaged((await created.json()).id)
+      setNotice(`Created the ${name} budget. Add a rule below so that agents can use it.`)
     } catch (e) {
       setNotice(`Budget not created: ${e.message}`)
     }
@@ -101,6 +80,9 @@ function App() {
       setNotice(`Could not sign out: ${e.message}`)
     }
   }
+
+  const admin = data?.me.roles.includes('admin')
+  const managedBudget = admin && data.budgets.find((b) => b.id === managed && !b.closed)
 
   return (
     <>
@@ -210,6 +192,7 @@ function App() {
                       <th>Held</th>
                       <th>Spent</th>
                       <th>Approval above</th>
+                      {admin && <td />}
                     </tr>
                   </thead>
                   <tbody>
@@ -219,13 +202,30 @@ function App() {
                         {[b.available, b.held, b.spent, b.approvalAbove].map((amount, i) => (
                           <td key={i}>{money(amount, b.currency)}</td>
                         ))}
+                        {admin && (
+                          <td>
+                            {b.closed ? (
+                              'Closed'
+                            ) : (
+                              <button
+                                className="plain"
+                                aria-label={`Manage ${b.name}`}
+                                aria-expanded={managed === b.id}
+                                onClick={() => setManaged(managed === b.id ? null : b.id)}
+                              >
+                                Manage
+                              </button>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
-            {data.me.roles.includes('admin') && (
+            {managedBudget && <ManageBudget key={managed} budget={managedBudget} onChange={load} />}
+            {admin && (
               <form onSubmit={createBudget}>
                 <h2>New budget</h2>
                 <label>

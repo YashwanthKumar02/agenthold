@@ -35,6 +35,8 @@ import org.springframework.web.client.RestClient;
 @AutoConfigureMockMvc
 class StripeFlowTests {
 
+	static final List<Rule> ANYONE = List.of(new Rule(null, null, null, null));
+
 	static final Caller BOT = new Caller("acme", "bot", false);
 
 	static final FakeStripe stripe;
@@ -75,7 +77,7 @@ class StripeFlowTests {
 		stripe.fault = Fault.NONE;
 		stripe.pageSize = 100;
 		undoWindow(Duration.ZERO);
-		budget = holds.createBudget(BOT, "refunds", "INR", 1_000, Long.MAX_VALUE);
+		budget = holds.createBudget(BOT, "refunds", "INR", 1_000, Long.MAX_VALUE, ANYONE);
 	}
 
 	@Test
@@ -218,7 +220,7 @@ class StripeFlowTests {
 		assertRejected(BOT, budget, "refund", "pi_usd", 400, "USD but the budget is in INR");
 		assertRejected(BOT, budget, "refund", "pi_inr", 901, "larger than the payment");
 		Caller stranger = new Caller("globex", "bot", false);
-		assertRejected(stranger, holds.createBudget(stranger, "theirs", "INR", 1_000, 0), "refund", "pi_inr", 400,
+		assertRejected(stranger, holds.createBudget(stranger, "theirs", "INR", 1_000, 0, ANYONE), "refund", "pi_inr", 400,
 				"no Stripe account");
 		assertThat(holds.budget(BOT, budget.id()).held()).isZero();
 	}

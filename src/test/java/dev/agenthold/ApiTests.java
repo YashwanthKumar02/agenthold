@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oidcLogin;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -12,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
@@ -22,6 +24,8 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 @SpringBootTest(properties = "provider.url=http://localhost:1")
 @AutoConfigureMockMvc
 class ApiTests {
+
+	static final List<Rule> ANYONE = List.of(new Rule(null, null, null, null));
 
 	static final String BOT = "acme.bot.agent";
 
@@ -37,7 +41,7 @@ class ApiTests {
 
 	@BeforeEach
 	void setUp() {
-		budgetId = holds.createBudget(new Caller("acme", "admin", true), "api", "INR", 1_000, 500).id();
+		budgetId = holds.createBudget(new Caller("acme", "admin", true), "api", "INR", 1_000, 500, ANYONE).id();
 	}
 
 	@Test
@@ -138,6 +142,47 @@ class ApiTests {
 	}
 
 	@Test
+	void onlyAdminsChangeBudgetsAndOnlyInTheirOwnTenant() {
+		String budget = "/api/budgets/" + budgetId;
+		String limit = "{\"rules\":[{\"agent\":\"bot\",\"maxAmount\":50}]}";
+		String trial = "{\"rules\":[],\"days\":30}";
+		for (String notAdmin : new String[] { BOT, APPROVER }) {
+			assertThat(send("PUT", notAdmin, budget + "/rules", limit)).hasStatus(403);
+			assertThat(send("POST", notAdmin, budget + "/rules/trial", trial)).hasStatus(403);
+			assertThat(send("POST", notAdmin, budget + "/top-up", "{\"amount\":5}")).hasStatus(403);
+			assertThat(send("POST", notAdmin, budget + "/close", "")).hasStatus(403);
+		}
+		assertThat(get(BOT, budget + "/rules")).hasStatus(403);
+		assertThat(get(BOT, "/api/agents")).hasStatus(403);
+		assertThat(get(APPROVER, budget + "/rules")).hasStatusOk();
+
+		String stranger = "globex.gita.admin";
+		assertThat(send("PUT", stranger, budget + "/rules", limit)).hasStatus(404);
+		assertThat(send("POST", stranger, budget + "/rules/trial", trial)).hasStatus(404);
+		assertThat(send("POST", stranger, budget + "/top-up", "{\"amount\":5}")).hasStatus(404);
+		assertThat(send("POST", stranger, budget + "/close", "")).hasStatus(404);
+
+		String admin = "acme.asha.admin";
+		for (String bad : new String[] { "{}", "{\"rules\":[null]}", "{\"rules\":[{\"maxAmount\":0}]}",
+				"{\"rules\":[{\"agent\":\" \"}]}" }) {
+			assertThat(send("PUT", admin, budget + "/rules", bad)).as(bad).hasStatus(400);
+		}
+		assertThat(send("POST", admin, budget + "/top-up", "{\"amount\":500}")).hasStatusOk()
+			.bodyJson()
+			.extractingPath("$.available")
+			.isEqualTo(1_500);
+		authorize(BOT, "before", budgetId, 60);
+		assertThat(send("POST", admin, budget + "/rules/trial", "{\"rules\":[{\"maxAmount\":50}],\"days\":30}")).hasStatusOk()
+			.bodyJson()
+			.isLenientlyEqualTo("""
+					{"checked":1,"blocked":1,"examples":[{"refusal":{"reason":"OVER_MAX_AMOUNT","limit":50}}]}""");
+		assertThat(send("PUT", admin, budget + "/rules", limit)).hasStatusOk();
+		assertThat(authorize(BOT, "after", budgetId, 60)).hasStatus(403).bodyText().contains("at most 50 at once");
+		assertThat(send("POST", admin, budget + "/close", "")).hasStatusOk();
+		assertThat(authorize(BOT, "closed", budgetId, 5)).hasStatus(409);
+	}
+
+	@Test
 	void signedInPersonNeedsACsrfTokenToApprove() {
 		authorize(BOT, "big", budgetId, 501);
 		String approve = "/api/holds/" + idOf("big", 501) + "/approve";
@@ -183,6 +228,16 @@ class ApiTests {
 
 	private MvcTestResult post(String token, String uri) {
 		return mvc.post().uri(uri).header("Authorization", "Bearer " + token).exchange();
+	}
+
+	private MvcTestResult send(String method, String token, String uri, String body) {
+		return mvc.method(HttpMethod.valueOf(method))
+			.uri(uri)
+			.header("Authorization", "Bearer " + token)
+			.header("Idempotency-Key", "k")
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(body)
+			.exchange();
 	}
 
 	private MvcTestResult authorize(String token, String key, UUID budget, long amount) {

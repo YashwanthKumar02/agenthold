@@ -24,6 +24,8 @@ import org.springframework.test.context.DynamicPropertySource;
 @SpringBootTest
 class CaptureFlowTests {
 
+	static final List<Rule> ANYONE = List.of(new Rule(null, null, null, null));
+
 	static final Caller BOT = new Caller("acme", "bot", false);
 
 	static final FakeProvider provider;
@@ -56,7 +58,7 @@ class CaptureFlowTests {
 	@BeforeEach
 	void setUp() {
 		provider.fault = Fault.NONE;
-		budget = holds.createBudget(BOT, "flow", "INR", 1_000, Long.MAX_VALUE);
+		budget = holds.createBudget(BOT, "flow", "INR", 1_000, Long.MAX_VALUE, ANYONE);
 	}
 
 	@Test
