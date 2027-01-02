@@ -49,7 +49,10 @@ class KafkaQueue {
 	@Scheduled(fixedDelay = 500)
 	@Transactional
 	void publish() throws Exception {
-		List<Row> rows = jdbc.sql("select * from outbox order by id limit 100 for update skip locked")
+		List<Row> rows = jdbc.sql("""
+				select o.* from outbox o join hold h on h.id = o.hold_id
+				where h.run_at is null or h.run_at <= now()
+				order by o.id limit 100 for update of o skip locked""")
 			.query(Row.class)
 			.list();
 		var sends = rows.stream()

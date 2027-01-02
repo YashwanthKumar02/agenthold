@@ -30,6 +30,11 @@ interface Connector {
 		return false;
 	}
 
+	/** False if a finished action cannot be taken back. It then waits for the undo window before it runs. */
+	default boolean reversible() {
+		return true;
+	}
+
 	List<Transaction> transactions(Hold hold);
 
 	List<Transaction> transactionsSince(Instant start);

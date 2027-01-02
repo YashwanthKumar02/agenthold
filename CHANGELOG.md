@@ -11,6 +11,8 @@ The first tagged release.
 - Postgres can carry the work by itself. Kafka is now optional.
 - Apache 2.0 licence.
 - Stripe refunds in test mode, with signed webhooks. Unknown results are settled from Stripe's own records.
+- Actions that cannot be reversed, such as Stripe refunds, wait for an undo window before they run. Approvers can
+  stop them from the page.
 - A `Connector` interface for adding other providers.
 
 ### Changed
