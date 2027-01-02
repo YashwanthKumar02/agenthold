@@ -20,7 +20,7 @@ class McpTools {
 		this.requests = requests;
 	}
 
-	@McpTool(name = "list_budgets", description = "List the budgets you can spend from. Amounts are in minor units.")
+	@McpTool(name = "list_budgets", description = "List the budgets you can spend from. Amounts are in minor units. Limits may apply to each request and day")
 	List<Budget> listBudgets() {
 		return holds.budgets(Caller.current());
 	}

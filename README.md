@@ -12,7 +12,7 @@ Needs only Docker, with about 2 GB of free memory:
     docker compose -f demo.yaml up --build
 
 The first build downloads everything and takes a few minutes. A scripted agent then refunds a small order by itself,
-and asks a person about a large one. Open http://localhost:8080, sign in as `asha` / `dev-only` and decide. The
+is refused one that breaks the budget's rules, and asks a person about a large one. Open http://localhost:8080, sign in as `asha` / `dev-only` and decide. The
 payment provider is a fake, so no money moves.
 
 ## Develop
@@ -45,7 +45,7 @@ The tenant, name and roles come only from the verified token, never from the req
 |---|---|
 | `agent` | request, capture, void and undo **its own** holds |
 | `approver` | approve, deny or undo any hold in the tenant, and see mismatches |
-| `admin` | create budgets |
+| `admin` | create, top up and close budgets, and set their rules |
 
 Nobody can decide on their own request. Anything in another tenant answers 404.
 
@@ -56,7 +56,12 @@ Agents can use MCP at `/mcp` (stateless HTTP) with the tools `list_budgets`, `re
 
 | Call | Does |
 |---|---|
-| `POST /api/budgets` `{name, currency, amount, approvalAbove}` | create a funded budget |
+| `POST /api/budgets` `{name, currency, amount, approvalAbove, rules}` | create a funded budget |
+| `POST /api/budgets/{id}/top-up` `{amount}` with an `Idempotency-Key` header | add money |
+| `POST /api/budgets/{id}/close` | refuse new holds for good; existing ones can finish |
+| `GET`, `PUT /api/budgets/{id}/rules` `{rules}` | read or replace all the rules |
+| `POST /api/budgets/{id}/rules/trial` `{rules, days}` | what these rules would have blocked, without saving them |
+| `GET /api/agents` | the agent names seen so far, to use in rules |
 | `GET /api/budgets`, `GET /api/budgets/{id}` | available, held and spent |
 | `POST /api/holds` `{budgetId, taskId?, action, target, amount}` with an `Idempotency-Key` header | reserve budget |
 | `GET /api/holds/{id}`, `GET /api/holds?status=` | hold status |
@@ -68,6 +73,19 @@ Agents can use MCP at `/mcp` (stateless HTTP) with the tools `list_budgets`, `re
 | `GET /api/mismatches` | where the provider's records disagree with ours |
 
 Amounts are whole minor units (paise, cents).
+
+## Rules
+
+A budget's rules say who may spend from it. A new budget without rules is closed to every agent.
+
+    {"agent": "service-account-support-agent", "action": "refund", "maxAmount": 500000, "dailyLimit": 800000}
+
+Leave a field out for any agent, any action or no limit. At least one rule must match a request, and the request must
+respect the limits of **every** rule that matches. `dailyLimit` is for each agent, over the last 24 hours, and does not
+count money that came back. The agent is the token's `preferred_username`.
+
+Before saving, **try the rules** on up to 90 days of past requests, on the page or with the API. You see how many they
+would have blocked, and why.
 
 ## How a capture works
 
@@ -136,6 +154,11 @@ To add another provider, implement `Connector`.
 - **The audit reports, it does not repair.** A duplicate or missing payment needs a person.
 - **No overspending.** Checking and reserving budget is one conditional `UPDATE`, so Postgres's row lock
   orders competing agents. A `CHECK (available >= 0)` backs it up. The cost: one budget is one hot row.
+- **Limits hold under load.** Rules are checked while the budget's row is locked, so two requests cannot both take the
+  last of a daily limit.
+- **A trial is the real check.** Trying rules runs the same code as enforcing them, on past requests in order. A request
+  the rules would have blocked does not count towards later totals. Requests refused at the time are not stored, so they
+  are not tried.
 - **Idempotency.** A unique `(budget_id, idempotency_key)` makes retries return the first hold. Reusing a key
   for a different request gives 422. A declined request is not stored, so its key can be retried.
 - **Settle once.** Every status change locks the hold row first, so racing calls take turns.
@@ -174,7 +197,8 @@ only: its passwords are public.
 - A provider that runs an action more than 2 minutes late is reported as a mismatch, not prevented.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.
 - No rate limiting: do that in the proxy.
-- Any agent can spend from any budget in its tenant, and budgets cannot be topped up or closed yet.
+- A trial covers the newest 10,000 requests, and says so when there were more.
+- If two admins edit the same rules at once, the last one to save wins.
 
 ## Branches and releases
 
