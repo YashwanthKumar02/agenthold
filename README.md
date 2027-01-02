@@ -4,20 +4,33 @@ Card-style authorization for AI agents. Before an agent does something that cost
 **hold**. The hold reserves budget, and is later **captured** (the action runs), **voided** or **expires**.
 A captured action can be **undone**, and every hold is checked against the provider's own records.
 
-## Run
+## Try it
+
+Needs only Docker, with about 2 GB of free memory:
+
+    git clone https://github.com/YashwanthKumar02/agenthold.git && cd agenthold
+    docker compose -f demo.yaml up --build
+
+The first build downloads everything and takes a few minutes. A scripted agent then refunds a small order by itself,
+and asks a person about a large one. Open http://localhost:8080, sign in as `asha` / `dev-only` and decide. The
+payment provider is a fake, so no money moves.
+
+## Develop
 
 Needs JDK 25, Node and Docker. Set `JAVA_HOME`, then:
 
     cd ui && npm ci && npm run build && cd ..            # the approval page
     java src/test/java/dev/agenthold/FakeProvider.java   # fake payment provider on port 9090
-    ./mvnw spring-boot:run                               # starts Postgres, Kafka, Keycloak and Jaeger
+    ./mvnw spring-boot:run                               # starts Postgres, Keycloak and Jaeger
     ./mvnw verify                                        # tests, on throwaway containers
 
-The first start takes a minute or two while Keycloak sets itself up. Then open:
+Then open:
 
 - http://localhost:8080 to create a budget and approve holds. Sign in as `asha` / `dev-only` (tenant acme) or
   `gita` / `dev-only` (tenant globex).
 - http://localhost:16686 for traces, and http://localhost:8081/actuator/prometheus for metrics.
+
+To run on Kafka, set `AGENTHOLD_QUEUE=kafka` and `SPRING_DOCKER_COMPOSE_PROFILES_ACTIVE=kafka` first.
 
 Get an agent token (`globex-agent` / `dev-only-globex-secret` is an agent in the other tenant):
 
@@ -58,8 +71,8 @@ Amounts are whole minor units (paise, cents).
 
 ## How a capture works
 
-    POST capture -> Postgres (status + outbox row) -> relay -> Kafka -> worker -> provider
-                                                                          reconciler -^
+    POST capture -> Postgres (status + outbox row) -> queue -> worker -> provider
+                                                                reconciler -^
 
     AWAITING_APPROVAL -> AUTHORIZED | DENIED | VOIDED | EXPIRED (after 1 day)
     AUTHORIZED -> VOIDED | EXPIRED (after 15 minutes)
@@ -75,13 +88,38 @@ how it behaves until the next change: `NONE`, `REFUSE`, `SLOW_DONE` (does it, an
 Try `SLOW_DONE`, capture a hold, and kill the app while its status is `CAPTURE_UNKNOWN`. After a restart the
 hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one payment.
 
+## Refund on Stripe
+
+AgentHold can refund Stripe payments in test mode. It refuses live keys for now. Set these, then start it as usual:
+
+| Variable | Value |
+|---|---|
+| `AGENTHOLD_PROVIDER` | `stripe` |
+| `STRIPE_API_KEY` | a test key that can read PaymentIntents and write Refunds |
+| `STRIPE_TENANT` | the one tenant that may use this Stripe account |
+| `STRIPE_WEBHOOK_SECRET` | optional, to settle results sooner. Send `refund.*` events to `/webhooks/stripe` |
+
+A hold's action is then `refund`, its target a PaymentIntent such as `pi_123`, and the budget must be in the
+payment's currency. `STRIPE_API_KEY=... ./mvnw test -Dtest=StripeLiveTests` checks the connection against the real
+Stripe. The other tests use a stand-in written from Stripe's documentation.
+
+To add another provider, implement `Connector`.
+
 ## Design decisions
 
 - **The provider timed out. Did it happen?** The hold is marked `UNKNOWN` *before* the call, so a timeout or a
   crash leaves a status that is already true. Nothing retries it. The reconciler asks the provider, and only
   after 2 minutes without a transaction does it decide that nothing happened.
-- **Transactional outbox.** The status and the outbox row commit together, so a capture is never lost between
-  Postgres and Kafka. Messages can arrive twice; only the first finds the hold `PENDING`.
+- **Retrying a Stripe refund is safe, for a day.** The hold's id is Stripe's `Idempotency-Key` and is also stored on
+  the refund. If Stripe has no record of the refund after 2 minutes, it is sent again with the same key. Stripe may
+  forget keys after 24 hours, so after 23 AgentHold only looks and never sends.
+- **A refund can fail after it succeeded.** Stripe may report this later. The money then goes back to the budget.
+- **Stripe's messages are only hints.** A signed message makes AgentHold ask Stripe for the current state, so late,
+  repeated or reordered messages do no harm.
+- **Transactional outbox.** The status and the outbox row commit together, so a capture is never lost. Work can
+  arrive twice; only the first finds the hold `PENDING`.
+- **Kafka is optional.** By default the outbox table is the queue, so Postgres is all you run. Kafka spreads the
+  work over more instances. The same tests run on both.
 - **No dead-letter topic.** A message is just a hold id and Postgres has the truth. If one is lost, the
   reconciler queues the hold again, which is safe because `PENDING` means the provider was not called.
 - **Circuit breaker.** When half of the last 100 calls gave no clear answer, the worker stops calling the
@@ -89,7 +127,10 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
 - **Two ways in.** Agents send a bearer token with every request. People get a session cookie with CSRF
   protection, and their tokens never reach the browser.
 - **One trace per hold.** The outbox row stores the trace id, so a trace runs from the agent's request through
-  Kafka to the provider call.
+  the queue to the provider call.
+- **Undo is honest.** Stripe's API cannot take a card refund back, so a refund waits 60 seconds after capture
+  (`AGENTHOLD_UNDO_WINDOW`) before it is sent, and can be stopped until then. After that, undo answers 409 instead of
+  pretending. Actions a provider can reverse run at once.
 - **Undoing a task is a saga.** Each hold is its own transaction, and calling undo again finishes a partial
   one. If an action's result is unknown, the undo waits until it is known.
 - **The audit reports, it does not repair.** A duplicate or missing payment needs a person.
@@ -109,10 +150,12 @@ hold becomes `CAPTURED`, and `GET localhost:9090/transactions` still shows one p
 | Variable | Value |
 |---|---|
 | `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` | Postgres |
-| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka. Create the `hold-work` topic yourself to choose its replication |
+| `AGENTHOLD_QUEUE` | `postgres` (the default) or `kafka` |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka, if you use it. Create the `hold-work` topic yourself to choose its replication |
 | `AGENTHOLD_ISSUER` | the OpenID Connect issuer URL |
 | `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_IDP_CLIENT_ID`, `..._CLIENT_SECRET` | the login client |
-| `PROVIDER_URL` | the payment provider |
+| `AGENTHOLD_UNDO_WINDOW` | how long an action that cannot be reversed waits, `60s` by default |
+| `PROVIDER_URL` | the payment provider, unless you use Stripe |
 | `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` | trace collector |
 
 Tokens need the audience `agenthold`, a `tenant` claim, a `roles` list and `preferred_username`. Users must not
@@ -126,8 +169,19 @@ only: its passwords are public.
 
 ## Known limits
 
-- The provider is a fake. A real one needs its own `ProviderClient`, with credentials.
+- Stripe refunds work in test mode only, with one Stripe account for the whole server.
+- If Stripe reports a late failure more than a day after the refund and its message is lost, nobody is told.
 - A provider that runs an action more than 2 minutes late is reported as a mismatch, not prevented.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.
 - No rate limiting: do that in the proxy.
 - Any agent can spend from any budget in its tenant, and budgets cannot be topped up or closed yet.
+
+## Branches and releases
+
+Branch from `develop` and open pull requests into it. The tests must pass before merging. Releases go from
+`develop` to a `release-x.x.x` branch, then to `main`, where they are tagged. [CHANGELOG.md](CHANGELOG.md) lists
+what changed.
+
+## Licence
+
+[Apache 2.0](LICENSE)

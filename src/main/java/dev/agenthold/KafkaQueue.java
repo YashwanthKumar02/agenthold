@@ -7,21 +7,24 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Moves outbox rows to Kafka. A crash after sending but before the delete commits sends a message twice,
+ * Moves outbox rows to Kafka, which shares them between instances. A crash after sending but before the delete commits sends a message twice,
  * which is safe because HoldService.start only starts a hold once.
  */
 @Component
-class OutboxRelay {
+@ConditionalOnProperty(name = "agenthold.queue", havingValue = "kafka")
+class KafkaQueue {
 
-	static final String TOPIC = "hold-work";
+	private static final String TOPIC = "hold-work";
 
 	private record Row(long id, UUID holdId, String traceparent) {
 	}
@@ -30,9 +33,12 @@ class OutboxRelay {
 
 	private final KafkaTemplate<String, String> kafka;
 
-	OutboxRelay(JdbcClient jdbc, KafkaTemplate<String, String> kafka) {
+	private final CaptureWorker worker;
+
+	KafkaQueue(JdbcClient jdbc, KafkaTemplate<String, String> kafka, CaptureWorker worker) {
 		this.jdbc = jdbc;
 		this.kafka = kafka;
+		this.worker = worker;
 	}
 
 	@Bean
@@ -43,7 +49,10 @@ class OutboxRelay {
 	@Scheduled(fixedDelay = 500)
 	@Transactional
 	void publish() throws Exception {
-		List<Row> rows = jdbc.sql("select * from outbox order by id limit 100 for update skip locked")
+		List<Row> rows = jdbc.sql("""
+				select o.* from outbox o join hold h on h.id = o.hold_id
+				where h.run_at is null or h.run_at <= now()
+				order by o.id limit 100 for update of o skip locked""")
 			.query(Row.class)
 			.list();
 		var sends = rows.stream()
@@ -57,6 +66,11 @@ class OutboxRelay {
 				.param("ids", rows.stream().map(Row::id).toList())
 				.update();
 		}
+	}
+
+	@KafkaListener(topics = TOPIC)
+	void receive(String holdId) {
+		worker.work(UUID.fromString(holdId));
 	}
 
 	/** The worker continues the trace of the request that queued this hold. */

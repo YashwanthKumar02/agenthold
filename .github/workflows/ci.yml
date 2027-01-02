@@ -1,25 +1,43 @@
 name: ci
 on:
-  push:
-    branches: [main]
   pull_request:
+  push:
+    branches: [develop, 'release-*', 'hotfix-*', main]
 permissions:
   contents: read
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: core
+            tests: '!KafkaFlowTests'
+          - part: kafka
+            tests: KafkaFlowTests
+    name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 25
           cache: maven
-      - run: ./mvnw -B verify
-  image:
+      - run: ./mvnw -B verify "-Dtest=${{ matrix.tests }}"
+  demo:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t agenthold .
+      - uses: actions/checkout@v7
+      - name: The one-command demo works from a clean checkout
+        shell: bash
+        run: |
+          start=$SECONDS
+          docker compose -f demo.yaml up --build --quiet-pull --exit-code-from agent | tee demo.log
+          # Compose also reports success when another container stops first, so look for the agent's last step.
+          grep 'Agent: INR 2,500.00 on order-1042 needs a person' demo.log
+          echo "Ready and refunded after $((SECONDS - start)) seconds"
+        env:
+          WAIT_FOR_APPROVAL: 'no'

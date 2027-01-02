@@ -1,0 +1,40 @@
+# Everything in one command, for trying AgentHold out: docker compose -f demo.yaml up --build
+# Never use it in production: the passwords are public and the payment provider is a fake.
+name: agenthold-demo
+services:
+  postgres:
+    extends: { file: compose.yaml, service: postgres }
+  keycloak:
+    extends: { file: compose.yaml, service: keycloak }
+    # The app and the provider share this container's network, so their ports are published here.
+    ports:
+      - '127.0.0.1:8080:8080'
+      - '127.0.0.1:9090:9090'
+  provider:
+    image: 'eclipse-temurin:25-jdk'
+    command: java /src/dev/agenthold/FakeProvider.java 0.0.0.0
+    volumes:
+      - './src/test/java/dev/agenthold/FakeProvider.java:/src/dev/agenthold/FakeProvider.java:ro'
+    network_mode: service:keycloak
+  app:
+    build: .
+    # Sign-in needs one address for Keycloak that works for both the browser and the app: localhost:8180.
+    network_mode: service:keycloak
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/mydatabase
+      SPRING_DATASOURCE_USERNAME: myuser
+      SPRING_DATASOURCE_PASSWORD: secret
+      MANAGEMENT_TRACING_SAMPLING_PROBABILITY: 0
+    depends_on:
+      postgres: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+      provider: { condition: service_started }
+  agent:
+    image: 'curlimages/curl:8.17.0'
+    entrypoint: ['sh', '/agent.sh']
+    volumes:
+      - './demo/agent.sh:/agent.sh:ro'
+    environment:
+      WAIT_FOR_APPROVAL: ${WAIT_FOR_APPROVAL:-yes}
+    network_mode: service:keycloak
+    depends_on: [app]

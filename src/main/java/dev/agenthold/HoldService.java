@@ -1,5 +1,6 @@
 package dev.agenthold;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -10,6 +11,7 @@ import io.micrometer.tracing.Tracer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -29,9 +31,16 @@ public class HoldService {
 
 	private final Tracer tracer;
 
-	HoldService(JdbcClient jdbc, Tracer tracer) {
+	private final Connector connector;
+
+	private final Duration undoWindow;
+
+	HoldService(JdbcClient jdbc, Tracer tracer, Connector connector,
+			@Value("${agenthold.undo-window}") Duration undoWindow) {
 		this.jdbc = jdbc;
 		this.tracer = tracer;
+		this.connector = connector;
+		this.undoWindow = undoWindow;
 	}
 
 	@Transactional
@@ -141,12 +150,20 @@ public class HoldService {
 		return decide(caller, id, Status.DENIED);
 	}
 
-	/** Queues the action. CaptureWorker calls the provider after this has committed. */
+	/**
+	 * Queues the action. CaptureWorker calls the provider after this has committed, and after the undo window if
+	 * the action cannot be taken back.
+	 */
 	@Transactional
 	public Hold capture(Caller caller, UUID id) {
 		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
-			case AUTHORIZED -> move(notOverdue(hold), Status.CAPTURE_PENDING);
+			case AUTHORIZED -> {
+				jdbc.sql("update hold set run_at = now() + cast(? as interval) where id = ?")
+					.params(connector.reversible() ? "0" : undoWindow.toString(), notOverdue(hold).id())
+					.update();
+				yield move(hold, Status.CAPTURE_PENDING);
+			}
 			case CAPTURE_PENDING, CAPTURE_UNKNOWN, CAPTURED -> hold;
 			default -> throw alreadyIn(hold.status());
 		};
@@ -162,13 +179,21 @@ public class HoldService {
 		};
 	}
 
-	/** Undoes a hold from any state. Calling it again is safe, and retries a reversal that failed. */
+	/**
+	 * Undoes a hold from any state, unless it is finished and cannot be taken back. Calling it again is safe, and
+	 * retries a reversal that failed.
+	 */
 	@Transactional
 	public Hold undo(Caller caller, UUID id) {
 		Hold hold = visible(caller, lock(id));
 		return switch (hold.status()) {
 			case AWAITING_APPROVAL, AUTHORIZED, CAPTURE_PENDING -> move(hold, Status.VOIDED);
-			case CAPTURED, REVERSAL_FAILED -> move(hold, Status.REVERSAL_PENDING);
+			case CAPTURED, REVERSAL_FAILED -> {
+				if (!connector.reversible()) {
+					throw new ResponseStatusException(HttpStatus.CONFLICT, "This is finished and cannot be taken back");
+				}
+				yield move(hold, Status.REVERSAL_PENDING);
+			}
 			case CAPTURE_UNKNOWN -> {
 				// We cannot reverse what may not have happened, so finish() does it once we know.
 				jdbc.sql("update hold set undo_requested = true where id = ?").param(id).update();
@@ -189,7 +214,7 @@ public class HoldService {
 
 	/**
 	 * Marks a queued hold UNKNOWN before the provider is called. If we crash during the call the stored
-	 * status is already true, and a repeated Kafka message finds nothing to start.
+	 * status is already true, and a repeated message finds nothing to start.
 	 */
 	@Transactional
 	public Optional<Hold> start(UUID id) {
@@ -207,13 +232,26 @@ public class HoldService {
 		Hold hold = lock(id);
 		if (hold.status() == Status.CAPTURE_UNKNOWN) {
 			Hold settled = move(hold, done ? Status.CAPTURED : Status.FAILED);
-			if (done && hold.undoRequested()) {
+			if (done && hold.undoRequested() && connector.reversible()) {
 				move(settled, Status.REVERSAL_PENDING);
 			}
 		}
 		else if (hold.status() == Status.REVERSAL_UNKNOWN) {
 			move(hold, done ? Status.REVERSED : Status.REVERSAL_FAILED);
 		}
+	}
+
+	/** The provider accepted the action, but later said that it failed after all. */
+	@Transactional
+	public void failLate(UUID id) {
+		Hold hold = lock(id);
+		if (hold.status() == Status.CAPTURED || hold.status() == Status.REVERSAL_FAILED) {
+			move(hold, Status.FAILED);
+		}
+	}
+
+	Optional<Hold> anyHold(UUID id) {
+		return jdbc.sql("select * from hold where id = ?").param(id).query(Hold.class).optional();
 	}
 
 	List<UUID> overdueHolds() {

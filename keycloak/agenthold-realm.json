@@ -165,6 +165,53 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "demo-setup",
+      "secret": "dev-only-setup-secret",
+      "publicClient": false,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "user.attribute": "tenant",
+            "claim.name": "tenant",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "included.custom.audience": "agenthold"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -231,6 +278,19 @@
           "value": "dev-only"
         }
       ]
+    },
+    {
+      "username": "service-account-demo-setup",
+      "enabled": true,
+      "serviceAccountClientId": "demo-setup",
+      "realmRoles": [
+        "admin"
+      ],
+      "attributes": {
+        "tenant": [
+          "acme"
+        ]
+      }
     }
   ],
   "components": {
