@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -59,6 +60,9 @@ class FakeStripe {
 	/** Paging needs ids to be unique, even for refunds made at the same moment. */
 	private final AtomicInteger ids = new AtomicInteger();
 
+	/** Keys of the refunds that were lost while DOWN. */
+	final Set<String> lost = ConcurrentHashMap.newKeySet();
+
 	volatile Fault fault = Fault.NONE;
 
 	volatile int pageSize = 100;
@@ -86,6 +90,9 @@ class FakeStripe {
 			return;
 		}
 		Fault now = fault;
+		if (now == Fault.DOWN) {
+			lost.add(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+		}
 		if (now == Fault.DOWN || now == Fault.REFUSE) {
 			reply(exchange, now == Fault.DOWN ? 500 : 400, "{}");
 			return;

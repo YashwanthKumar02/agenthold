@@ -107,10 +107,7 @@ class StripeFlowTests {
 
 	@Test
 	void refundThatNeverRanIsSentAgainWithTheSameKey() {
-		stripe.fault = Fault.DOWN;
-		UUID id = capture();
-		awaitStatus(id, Status.CAPTURE_UNKNOWN);
-		stripe.fault = Fault.NONE;
+		UUID id = captureDuringAnOutage();
 
 		makeOlder(id, "15 seconds");
 		reconciler.resolveUnknown();
@@ -124,10 +121,7 @@ class StripeFlowTests {
 
 	@Test
 	void refundIsNotSentAgainOnceStripeMayHaveForgottenTheKey() {
-		stripe.fault = Fault.DOWN;
-		UUID id = capture();
-		awaitStatus(id, Status.CAPTURE_UNKNOWN);
-		stripe.fault = Fault.NONE;
+		UUID id = captureDuringAnOutage();
 
 		makeOlder(id, "1 day");
 		reconciler.resolveUnknown();
@@ -193,10 +187,7 @@ class StripeFlowTests {
 
 	@Test
 	void undoAskedForWhileTheResultIsUnknownStopsTheRetry() {
-		stripe.fault = Fault.DOWN;
-		UUID id = capture();
-		awaitStatus(id, Status.CAPTURE_UNKNOWN);
-		stripe.fault = Fault.NONE;
+		UUID id = captureDuringAnOutage();
 
 		holds.undo(BOT, id);
 		makeOlder(id, "3 minutes");
@@ -247,6 +238,16 @@ class StripeFlowTests {
 	private UUID capture() {
 		UUID id = request(null);
 		holds.capture(BOT, id);
+		return id;
+	}
+
+	/** UNKNOWN is set before the call, so also wait until the call was made. */
+	private UUID captureDuringAnOutage() {
+		stripe.fault = Fault.DOWN;
+		UUID id = capture();
+		await().until(() -> stripe.lost.contains(id.toString()));
+		stripe.fault = Fault.NONE;
+		assertThat(holds.hold(BOT, id).status()).isEqualTo(Status.CAPTURE_UNKNOWN);
 		return id;
 	}
 
