@@ -3,8 +3,8 @@ package dev.agenthold;
 import java.util.Optional;
 import java.util.UUID;
 
+import dev.agenthold.Connector.Kind;
 import dev.agenthold.Hold.Status;
-import dev.agenthold.ProviderClient.Kind;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 

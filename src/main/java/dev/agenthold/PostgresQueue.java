@@ -43,7 +43,7 @@ class PostgresQueue {
 		this.propagator = propagator;
 	}
 
-	// shortcut: a slow call delays the next batch by up to 4 seconds, use Kafka when that is too slow
+	// shortcut: a slow call delays the next batch by up to 10 seconds, use Kafka when that is too slow
 	@Scheduled(fixedDelay = 500)
 	void runBatch() {
 		List<Row> rows = jdbc.sql("""

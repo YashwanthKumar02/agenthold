@@ -13,8 +13,11 @@ class McpTools {
 
 	private final HoldService holds;
 
-	McpTools(HoldService holds) {
+	private final RequestService requests;
+
+	McpTools(HoldService holds, RequestService requests) {
 		this.holds = holds;
+		this.requests = requests;
 	}
 
 	@McpTool(name = "list_budgets", description = "List the budgets you can spend from. Amounts are in minor units.")
@@ -31,9 +34,9 @@ class McpTools {
 			@McpToolParam(description = "Id from list_budgets") UUID budgetId,
 			@McpToolParam(description = "Groups holds that should be undone together", required = false) String taskId,
 			@McpToolParam(description = "What to do, for example refund") String action,
-			@McpToolParam(description = "What to do it to, for example order-91") String target,
+			@McpToolParam(description = "What to do it to, for example order-91. For Stripe, the payment id, such as pi_123") String target,
 			@McpToolParam(description = "Amount in minor units, such as paise or cents") long amount) {
-		return holds.authorize(Caller.current(), idempotencyKey,
+		return requests.request(Caller.current(), idempotencyKey,
 				new HoldRequest(budgetId, taskId, action, target, amount));
 	}
 

@@ -37,10 +37,13 @@ class ApiController {
 
 	private final HoldService holds;
 
+	private final RequestService requests;
+
 	private final Reconciler reconciler;
 
-	ApiController(HoldService holds, Reconciler reconciler) {
+	ApiController(HoldService holds, RequestService requests, Reconciler reconciler) {
 		this.holds = holds;
+		this.requests = requests;
 		this.reconciler = reconciler;
 	}
 
@@ -77,7 +80,7 @@ class ApiController {
 	@ResponseStatus(HttpStatus.CREATED)
 	Hold authorize(@RequestHeader("Idempotency-Key") @NotBlank @Size(max = 200) String idempotencyKey,
 			@Valid @RequestBody HoldRequest request) {
-		return holds.authorize(Caller.current(), idempotencyKey, request);
+		return requests.request(Caller.current(), idempotencyKey, request);
 	}
 
 	@GetMapping("/holds/{id}")

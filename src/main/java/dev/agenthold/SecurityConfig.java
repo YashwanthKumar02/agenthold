@@ -38,9 +38,20 @@ class SecurityConfig {
 			.build();
 	}
 
-	/** Agents: a bearer token on every request, no session or cookie, so no CSRF risk. */
+	/** The provider's messages carry a signature instead of a login, which StripeWebhook checks. */
 	@Bean
 	@Order(1)
+	SecurityFilterChain webhooks(HttpSecurity http) throws Exception {
+		return http.securityMatcher("/webhooks/**")
+			.authorizeHttpRequests(rules -> rules.anyRequest().permitAll())
+			.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+			.csrf(csrf -> csrf.disable())
+			.build();
+	}
+
+	/** Agents: a bearer token on every request, no session or cookie, so no CSRF risk. */
+	@Bean
+	@Order(2)
 	SecurityFilterChain tokens(HttpSecurity http) throws Exception {
 		RequestMatcher mcp = PathPatternRequestMatcher.withDefaults().matcher("/mcp");
 		RequestMatcher metadata = PathPatternRequestMatcher.withDefaults()
@@ -58,7 +69,7 @@ class SecurityConfig {
 
 	/** People: sign in through the identity provider. Tokens stay on the server, the browser gets a cookie. */
 	@Bean
-	@Order(2)
+	@Order(3)
 	SecurityFilterChain browser(HttpSecurity http, ClientRegistrationRepository clients) throws Exception {
 		var logout = new OidcClientInitiatedLogoutSuccessHandler(clients);
 		logout.setPostLogoutRedirectUri("{baseUrl}");
