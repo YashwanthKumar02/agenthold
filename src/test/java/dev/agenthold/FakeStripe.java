@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -55,6 +56,9 @@ class FakeStripe {
 	/** A reused key returns the first refund again, as Stripe does. */
 	private final Map<String, Refund> byKey = new ConcurrentHashMap<>();
 
+	/** Paging needs ids to be unique, even for refunds made at the same moment. */
+	private final AtomicInteger ids = new AtomicInteger();
+
 	volatile Fault fault = Fault.NONE;
 
 	volatile int pageSize = 100;
@@ -88,7 +92,7 @@ class FakeStripe {
 		}
 		Map<String, String> form = parse(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
 		Refund refund = byKey.computeIfAbsent(exchange.getRequestHeaders().getFirst("Idempotency-Key"), key -> {
-			Refund made = new Refund("re_" + (refunds.size() + 1), form);
+			Refund made = new Refund("re_" + ids.incrementAndGet(), form);
 			refunds.add(made);
 			return made;
 		});
