@@ -12,9 +12,9 @@ services:
       - '127.0.0.1:9090:9090'
   provider:
     image: 'eclipse-temurin:25-jdk'
-    command: java /FakeProvider.java 0.0.0.0
+    command: java /src/dev/agenthold/FakeProvider.java 0.0.0.0
     volumes:
-      - './src/test/java/dev/agenthold/FakeProvider.java:/FakeProvider.java:ro'
+      - './src/test/java/dev/agenthold/FakeProvider.java:/src/dev/agenthold/FakeProvider.java:ro'
     network_mode: service:keycloak
   app:
     build: .

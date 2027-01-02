@@ -32,9 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: The one-command demo works from a clean checkout
+        shell: bash
         run: |
           start=$SECONDS
-          docker compose -f demo.yaml up --build --quiet-pull --exit-code-from agent
+          docker compose -f demo.yaml up --build --quiet-pull --exit-code-from agent | tee demo.log
+          # Compose also reports success when another container stops first, so look for the agent's last step.
+          grep 'Agent: INR 2,500.00 on order-1042 needs a person' demo.log
           echo "Ready and refunded after $((SECONDS - start)) seconds"
         env:
           WAIT_FOR_APPROVAL: 'no'
