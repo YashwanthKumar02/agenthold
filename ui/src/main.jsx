@@ -1,10 +1,40 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, json, minor, money } from './lib.js'
+import { History } from './History.jsx'
+import { api, json, minor, money, time } from './lib.js'
 import { ManageBudget } from './ManageBudget.jsx'
+import { RequestDetails } from './RequestDetails.jsx'
 import './style.css'
 
-const time = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+// Alerts link to one request.
+const linked = new URLSearchParams(location.search).get('hold')
+
+const DECIDED = { DENIED: 'was denied', VOIDED: 'was cancelled', EXPIRED: 'expired before anyone decided' }
+
+let shown = false
+function showOnce(element) {
+  if (element && !shown) {
+    shown = true
+    element.scrollIntoView({ block: 'center' })
+  }
+}
+
+/** Says what became of the request that an alert linked to, when it no longer waits. */
+function LinkedRequest() {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    json(`/api/holds/${encodeURIComponent(linked)}`).then(
+      (hold) =>
+        setText(
+          `The ${hold.action} on ${hold.target} ${DECIDED[hold.status] ?? 'was approved'}` +
+            (hold.decidedBy ? `. ${hold.decidedBy} decided on ${time(hold.decidedAt)}.` : '.'),
+        ),
+      (e) => setText(`Could not open the request from your link: ${e.message}`),
+    )
+  }, [])
+  return <p className="linked">{text}</p>
+}
 
 function App() {
   const [data, setData] = useState(null)
@@ -12,6 +42,8 @@ function App() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(null)
   const [managed, setManaged] = useState(null)
+  // Goes up with each decision, so that the history shows it.
+  const [changes, setChanges] = useState(0)
 
   const load = useCallback(async () => {
     try {
@@ -48,6 +80,7 @@ function App() {
       setNotice(`Not saved: ${e.message}`)
     }
     await load()
+    setChanges((n) => n + 1)
     setBusy(null)
   }
 
@@ -102,13 +135,18 @@ function App() {
         {error && <p role="alert">{error}</p>}
         {!data && !error && <p>Loading</p>}
         {data?.approver && <h1>Waiting for approval</h1>}
+        {linked && data?.approver && !data.holds.some((h) => h.id === linked) && <LinkedRequest key={changes} />}
         {data?.approver && data.holds.length === 0 && <p className="empty">Nothing is waiting. New requests appear here.</p>}
         <ul className="holds">
           {data?.holds.map((hold) => {
             const budget = data.budgets.find((b) => b.id === hold.budgetId)
             const show = (amount) => (budget ? money(amount, budget.currency) : amount)
             return (
-              <li key={hold.id}>
+              <li
+                key={hold.id}
+                className={hold.id === linked ? 'linked' : undefined}
+                ref={hold.id === linked ? showOnce : undefined}
+              >
                 <p className="amount">{show(hold.amount)}</p>
                 <div className="what">
                   <h2>
@@ -122,6 +160,10 @@ function App() {
                       {budget.name} budget: {show(budget.available)} left with this set aside
                     </p>
                   )}
+                  <RequestDetails
+                    hold={hold}
+                    currency={(id) => data.budgets.find((b) => b.id === id)?.currency}
+                  />
                 </div>
                 <div className="actions">
                   <button disabled={busy !== null} onClick={() => decide(hold, 'approve', 'Approved')}>
@@ -253,6 +295,7 @@ function App() {
             )}
           </section>
         )}
+        {(data?.approver || admin) && <History key={`history-${changes}`} budgets={data.budgets} />}
       </main>
     </>
   )

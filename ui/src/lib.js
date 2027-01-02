@@ -7,7 +7,8 @@ export async function api(path, method = 'GET', body, headers) {
     body: body && JSON.stringify(body),
   })
   if (response.status === 401) {
-    location.assign('/')
+    // Signs in and comes back to the same address, so a link from an alert still works.
+    location.reload()
     throw new Error('Signing in again')
   }
   if (!response.ok) {
@@ -24,3 +25,4 @@ export const minorUnitsIn = (currency) => 10 ** currencyFormat(currency).resolve
 export const money = (minorUnits, currency) => currencyFormat(currency).format(minorUnits / minorUnitsIn(currency))
 
 export const minor = (value, currency) => Math.round(Number(value) * minorUnitsIn(currency))
+export const time = (value) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })

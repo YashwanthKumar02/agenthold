@@ -15,9 +15,9 @@ api() { # method, path, then any curl options
 }
 field() { sed "s/.*\"$1\":\"\([^\"]*\)\".*/\1/"; }
 status() { api GET "/api/holds/$1" | field status; }
-refund() { # order, amount in paise
+refund() { # order, amount in paise, reason
   api POST /api/holds -H "Idempotency-Key: $run-$1" \
-    -d "{\"budgetId\":\"$budget\",\"taskId\":\"$run\",\"action\":\"refund\",\"target\":\"$1\",\"amount\":$2}" | field id
+    -d "{\"budgetId\":\"$budget\",\"taskId\":\"$run\",\"action\":\"refund\",\"target\":\"$1\",\"amount\":$2,\"reason\":\"$3\"}" | field id
 }
 settle() { # hold
   api POST "/api/holds/$1/capture" >/dev/null
@@ -41,20 +41,26 @@ budget=$(api POST /api/budgets \
        "rules":[{"agent":"service-account-support-agent","action":"refund","maxAmount":500000,"dailyLimit":800000}]}' | field id)
 
 agent=$(token support-agent dev-only-agent-secret)
-small=$(refund order-1041 45000)
+small=$(refund order-1041 45000 "One of two mugs arrived cracked.")
 settle "$small"
 echo "Agent: refunded INR 450.00 on order-1041. It was under the limit, so nobody had to approve it."
 
-refused=$(refund order-1043 600000 2>/dev/null || true)
+refused=$(refund order-1043 600000 "The customer asked for more than the order was worth." 2>/dev/null || true)
 case $refused in
   *"at most 500000 at once"*) echo "Agent: INR 6,000.00 on order-1043 was refused. The budget's rules allow INR 5,000.00 at once." ;;
   *) echo "Agent: expected the rules to refuse the refund, but got $refused" >&2; exit 1 ;;
 esac
 
-large=$(refund order-1042 250000)
+large=$(refund order-1042 250000 "The lamp arrived broken, and the customer sent a photo. They want a refund, not a new one.")
 [ "$(status "$large")" = AWAITING_APPROVAL ] || { echo "Agent: the large refund did not wait for a person" >&2; exit 1; }
 echo "Agent: INR 2,500.00 on order-1042 needs a person."
-echo "       Open http://localhost:8080, sign in as asha with the password dev-only, and decide."
+for _ in $(seq 30); do
+  curl -s http://mailpit:8025/api/v1/messages | grep -q "$large\|order-1042" && mailed=yes && break
+  sleep 1
+done
+[ "${mailed:-}" = yes ] || { echo "Agent: no email about it was sent" >&2; exit 1; }
+echo "       Open the email at http://localhost:8025 and follow its link, or open http://localhost:8080."
+echo "       Sign in as asha with the password dev-only, and decide."
 [ "$WAIT_FOR_APPROVAL" = yes ] || exit 0
 
 for _ in $(seq 240); do # the agent's token lasts five minutes

@@ -90,7 +90,8 @@ class ApiController {
 
 	@PutMapping("/budgets/{id}/rules")
 	List<Rule> replaceRules(@PathVariable UUID id, @Valid @RequestBody NewRules request) {
-		rules.replace(holds.budget(Caller.current(), id).id(), request.rules());
+		Caller caller = Caller.current();
+		rules.replace(caller, holds.budget(caller, id).id(), request.rules());
 		return rules.rules(id);
 	}
 
@@ -141,6 +142,11 @@ class ApiController {
 	@GetMapping("/holds")
 	List<Hold> holds(@RequestParam Hold.Status status) {
 		return holds.holds(Caller.current(), status);
+	}
+
+	@GetMapping("/holds/{id}/context")
+	RequestService.Context context(@PathVariable UUID id) {
+		return requests.context(Caller.current(), id);
 	}
 
 	@PostMapping("/holds/{id}/approve")

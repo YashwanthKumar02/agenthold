@@ -35,9 +35,10 @@ class McpTools {
 			@McpToolParam(description = "Groups holds that should be undone together", required = false) String taskId,
 			@McpToolParam(description = "What to do, for example refund") String action,
 			@McpToolParam(description = "What to do it to, for example order-91. For Stripe, the payment id, such as pi_123") String target,
-			@McpToolParam(description = "Amount in minor units, such as paise or cents") long amount) {
+			@McpToolParam(description = "Amount in minor units, such as paise or cents") long amount,
+			@McpToolParam(description = "Why this is needed, for the person who may have to approve it. Include what they need to decide, not secrets", required = false) String reason) {
 		return requests.request(Caller.current(), idempotencyKey,
-				new HoldRequest(budgetId, taskId, action, target, amount));
+				new HoldRequest(budgetId, taskId, action, target, amount, reason));
 	}
 
 	@McpTool(name = "get_hold", description = "Get the current status of a hold")

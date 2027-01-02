@@ -183,6 +183,35 @@ class ApiTests {
 	}
 
 	@Test
+	void historyIsForPeopleOfTheSameTenant() {
+		assertThat(send("POST", BOT, "/api/holds", """
+				{"budgetId":"%s","action":"refund","target":"order-7","amount":501,"reason":"Arrived broken"}"""
+			.formatted(budgetId))).hasStatus(201).bodyJson().extractingPath("$.reason").isEqualTo("Arrived broken");
+		for (String path : new String[] { "", "/check", "/export" }) {
+			assertThat(get(BOT, "/api/history" + path)).as(path).hasStatus(403);
+		}
+		assertThat(get(APPROVER, "/api/history?q=arrived BROKEN")).hasStatusOk().bodyText().contains("order-7");
+		assertThat(get(APPROVER, "/api/history/export?q=order-7")).hasStatusOk()
+			.bodyText()
+			.contains("\"5.01\",\"INR\"", "\"Arrived broken\"");
+		for (String path : new String[] { "?q=order-7", "/export?q=order-7" }) {
+			assertThat(get("globex.gita.approver", "/api/history" + path)).hasStatusOk()
+				.bodyText()
+				.doesNotContain("Arrived broken");
+		}
+	}
+
+	@Test
+	void onlyApproversSeeTheContextOfARequest() {
+		authorize(BOT, "small", budgetId, 100);
+		authorize(BOT, "big", budgetId, 501);
+		String context = "/api/holds/" + idOf("big", 501) + "/context";
+		assertThat(get(BOT, context)).hasStatus(403);
+		assertThat(get("globex.gita.approver", context)).hasStatus(404);
+		assertThat(get(APPROVER, context)).hasStatusOk().bodyText().contains(idOf("small", 100).toString());
+	}
+
+	@Test
 	void signedInPersonNeedsACsrfTokenToApprove() {
 		authorize(BOT, "big", budgetId, 501);
 		String approve = "/api/holds/" + idOf("big", 501) + "/approve";
@@ -257,7 +286,7 @@ class ApiTests {
 	}
 
 	private HoldRequest request(long amount) {
-		return new HoldRequest(budgetId, null, "refund", "order-91", amount);
+		return new HoldRequest(budgetId, null, "refund", "order-91", amount, null);
 	}
 
 }

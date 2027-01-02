@@ -30,7 +30,7 @@ class StripeLiveTests {
 	void repeatingARefundReturnsTheFirstOne() {
 		String payment = pay(900);
 		Caller bot = new Caller("acme", "bot", false);
-		var request = new HoldRequest(UUID.randomUUID(), null, "refund", payment, 400);
+		var request = new HoldRequest(UUID.randomUUID(), null, "refund", payment, 400, null);
 		stripe.check(bot, request, "USD");
 		assertThatThrownBy(() -> stripe.check(bot, request, "INR")).hasMessageContaining("USD");
 
@@ -49,7 +49,7 @@ class StripeLiveTests {
 	private static Hold hold(String payment, long amount) {
 		var now = OffsetDateTime.now();
 		return new Hold(UUID.randomUUID(), "acme", UUID.randomUUID(), null, "bot", "refund", payment, amount,
-				Status.CAPTURE_UNKNOWN, false, null, null, now, now, now);
+				null, Status.CAPTURE_UNKNOWN, false, null, null, now, now, now);
 	}
 
 	private String pay(long amount) {

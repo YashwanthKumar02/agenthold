@@ -7,7 +7,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 public record Hold(UUID id, String tenantId, UUID budgetId, String taskId, String agentId, String action,
-		String target, long amount, Status status, boolean undoRequested, String decidedBy, OffsetDateTime decidedAt,
+		String target, long amount, String reason, Status status, boolean undoRequested, String decidedBy, OffsetDateTime decidedAt,
 		OffsetDateTime createdAt, OffsetDateTime expiresAt, OffsetDateTime runAt) {
 
 	/** Each status says which account the hold's money sits in while the hold is in it. */
@@ -33,10 +33,6 @@ public record Hold(UUID id, String tenantId, UUID budgetId, String taskId, Strin
 			this.account = account;
 		}
 
-	}
-
-	HoldRequest request() {
-		return new HoldRequest(budgetId, taskId, action, target, amount);
 	}
 
 }

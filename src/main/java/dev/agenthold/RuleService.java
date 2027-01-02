@@ -15,6 +15,7 @@ import dev.agenthold.Rule.Refusal;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Callers check that the budget belongs to the caller's tenant. */
 @Service
@@ -38,8 +39,14 @@ class RuleService {
 
 	private final JdbcClient jdbc;
 
-	RuleService(JdbcClient jdbc) {
+	private final History history;
+
+	private final JsonMapper json;
+
+	RuleService(JdbcClient jdbc, History history, JsonMapper json) {
 		this.jdbc = jdbc;
+		this.history = history;
+		this.json = json;
 	}
 
 	List<Rule> rules(UUID budgetId) {
@@ -50,15 +57,16 @@ class RuleService {
 	}
 
 	@Transactional
-	void replace(UUID budgetId, List<Rule> rules) {
+	void replace(Caller caller, UUID budgetId, List<Rule> rules) {
 		// Takes turns with requests and with other admins, so nobody ever sees half of a change.
-		jdbc.sql("select id from budget where id = ? for update").param(budgetId).query(UUID.class).single();
+		jdbc.sql("select id from budget where id = ? for no key update").param(budgetId).query(UUID.class).single();
 		jdbc.sql("delete from budget_rule where budget_id = ?").param(budgetId).update();
 		for (Rule rule : rules) {
 			jdbc.sql("insert into budget_rule (budget_id, agent, action, max_amount, daily_limit) values (?, ?, ?, ?, ?)")
 				.params(budgetId, rule.agent(), rule.action(), rule.maxAmount(), rule.dailyLimit())
 				.update();
 		}
+		history.add(budgetId, caller.name(), "RULES_CHANGED", null, null, json.writeValueAsString(rules));
 	}
 
 	/** Call while the budget row is locked and the hold is stored. Otherwise two requests could share one limit. */

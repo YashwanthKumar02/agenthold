@@ -10,6 +10,11 @@ services:
     ports:
       - '127.0.0.1:8080:8080'
       - '127.0.0.1:9090:9090'
+  # Catches every email and shows it at http://localhost:8025. Nothing is really sent.
+  mailpit:
+    image: 'axllent/mailpit:v1.35.2'
+    ports:
+      - '127.0.0.1:8025:8025'
   provider:
     image: 'eclipse-temurin:25-jdk'
     command: java /src/dev/agenthold/FakeProvider.java 0.0.0.0
@@ -25,6 +30,9 @@ services:
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       MANAGEMENT_TRACING_SAMPLING_PROBABILITY: 0
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: 1025
+      AGENTHOLD_ALERTS_ACME_EMAIL: asha@acme.example
     depends_on:
       postgres: { condition: service_healthy }
       keycloak: { condition: service_healthy }
