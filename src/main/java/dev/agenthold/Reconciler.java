@@ -146,7 +146,9 @@ class Reconciler {
 	@Scheduled(fixedDelay = 15_000)
 	void measure() {
 		unknownHolds.set(count("select count(*) from hold where status in ('CAPTURE_UNKNOWN', 'REVERSAL_UNKNOWN')"));
-		waitingInOutbox.set(count("select count(*) from outbox"));
+		waitingInOutbox.set(count("""
+				select count(*) from outbox o join hold h on h.id = o.hold_id
+				where h.run_at is null or h.run_at <= now()"""));
 		mismatchCount.set(count("select count(*) from mismatch"));
 	}
 

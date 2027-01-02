@@ -49,7 +49,7 @@ class StripeLiveTests {
 	private static Hold hold(String payment, long amount) {
 		var now = OffsetDateTime.now();
 		return new Hold(UUID.randomUUID(), "acme", UUID.randomUUID(), null, "bot", "refund", payment, amount,
-				Status.CAPTURE_UNKNOWN, false, null, null, now, now);
+				Status.CAPTURE_UNKNOWN, false, null, null, now, now, now);
 	}
 
 	private String pay(long amount) {

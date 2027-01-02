@@ -128,6 +128,9 @@ To add another provider, implement `Connector`.
   protection, and their tokens never reach the browser.
 - **One trace per hold.** The outbox row stores the trace id, so a trace runs from the agent's request through
   the queue to the provider call.
+- **Undo is honest.** Stripe's API cannot take a card refund back, so a refund waits 60 seconds after capture
+  (`AGENTHOLD_UNDO_WINDOW`) before it is sent, and can be stopped until then. After that, undo answers 409 instead of
+  pretending. Actions a provider can reverse run at once.
 - **Undoing a task is a saga.** Each hold is its own transaction, and calling undo again finishes a partial
   one. If an action's result is unknown, the undo waits until it is known.
 - **The audit reports, it does not repair.** A duplicate or missing payment needs a person.
@@ -151,6 +154,7 @@ To add another provider, implement `Connector`.
 | `SPRING_KAFKA_BOOTSTRAP_SERVERS` | Kafka, if you use it. Create the `hold-work` topic yourself to choose its replication |
 | `AGENTHOLD_ISSUER` | the OpenID Connect issuer URL |
 | `SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_IDP_CLIENT_ID`, `..._CLIENT_SECRET` | the login client |
+| `AGENTHOLD_UNDO_WINDOW` | how long an action that cannot be reversed waits, `60s` by default |
 | `PROVIDER_URL` | the payment provider, unless you use Stripe |
 | `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` | trace collector |
 
@@ -166,7 +170,6 @@ only: its passwords are public.
 ## Known limits
 
 - Stripe refunds work in test mode only, with one Stripe account for the whole server.
-- A finished Stripe refund cannot be undone, because Stripe has no way to take it back.
 - If Stripe reports a late failure more than a day after the refund and its message is lost, nobody is told.
 - A provider that runs an action more than 2 minutes late is reported as a mismatch, not prevented.
 - The audit covers holds changed in the last day and ignores provider transactions it has no hold for.

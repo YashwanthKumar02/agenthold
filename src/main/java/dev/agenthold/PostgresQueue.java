@@ -48,7 +48,9 @@ class PostgresQueue {
 	void runBatch() {
 		List<Row> rows = jdbc.sql("""
 				delete from outbox where id in (
-				    select id from outbox order by id limit 50 for update skip locked)
+				    select o.id from outbox o join hold h on h.id = o.hold_id
+				    where h.run_at is null or h.run_at <= now()
+				    order by o.id limit 50 for update of o skip locked)
 				returning hold_id, traceparent""").query(Row.class).list();
 		// Closing the executor waits for the whole batch.
 		try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {

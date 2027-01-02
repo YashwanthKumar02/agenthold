@@ -103,7 +103,7 @@ class StripeConnector implements Connector {
 	@Override
 	public boolean send(Hold hold, Kind kind) {
 		if (kind == Kind.REVERSE) {
-			return false; // Stripe cannot take a finished refund back.
+			return false;
 		}
 		var form = new LinkedMultiValueMap<String, String>();
 		form.add("payment_intent", hold.target());
@@ -125,6 +125,12 @@ class StripeConnector implements Connector {
 			}
 			throw e; // A bad key or too many requests: it did not run, and can once that is fixed.
 		}
+	}
+
+	/** Stripe's API cannot take a card refund back. */
+	@Override
+	public boolean reversible() {
+		return false;
 	}
 
 	/** Stripe keeps an Idempotency-Key for at least a day. */
