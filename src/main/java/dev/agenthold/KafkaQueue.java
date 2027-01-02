@@ -7,21 +7,24 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Moves outbox rows to Kafka. A crash after sending but before the delete commits sends a message twice,
+ * Moves outbox rows to Kafka, which shares them between instances. A crash after sending but before the delete commits sends a message twice,
  * which is safe because HoldService.start only starts a hold once.
  */
 @Component
-class OutboxRelay {
+@ConditionalOnProperty(name = "agenthold.queue", havingValue = "kafka")
+class KafkaQueue {
 
-	static final String TOPIC = "hold-work";
+	private static final String TOPIC = "hold-work";
 
 	private record Row(long id, UUID holdId, String traceparent) {
 	}
@@ -30,9 +33,12 @@ class OutboxRelay {
 
 	private final KafkaTemplate<String, String> kafka;
 
-	OutboxRelay(JdbcClient jdbc, KafkaTemplate<String, String> kafka) {
+	private final CaptureWorker worker;
+
+	KafkaQueue(JdbcClient jdbc, KafkaTemplate<String, String> kafka, CaptureWorker worker) {
 		this.jdbc = jdbc;
 		this.kafka = kafka;
+		this.worker = worker;
 	}
 
 	@Bean
@@ -57,6 +63,11 @@ class OutboxRelay {
 				.param("ids", rows.stream().map(Row::id).toList())
 				.update();
 		}
+	}
+
+	@KafkaListener(topics = TOPIC)
+	void receive(String holdId) {
+		worker.work(UUID.fromString(holdId));
 	}
 
 	/** The worker continues the trace of the request that queued this hold. */

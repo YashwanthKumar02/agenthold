@@ -33,7 +33,7 @@ class ProviderClientTests {
 		var holds = mock(HoldService.class);
 		var provider = mock(ProviderClient.class);
 
-		new CaptureWorker(holds, provider).work(UUID.randomUUID().toString());
+		new CaptureWorker(holds, provider, CaptureWorker.Queue.POSTGRES).work(UUID.randomUUID());
 
 		verifyNoInteractions(holds);
 	}
